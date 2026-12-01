@@ -1,0 +1,6 @@
+{
+  "name": "Madadgaaar",
+  "description": "Someone Needs Help. Someone Can Help. A smart community-based task marketplace and assistance platform in Lahore across Citywide tasks, verified University campus errands, and trusted Overseas family care.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

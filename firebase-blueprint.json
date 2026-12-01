@@ -1,0 +1,363 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe community profile for a Madadgaaar requester or helper. Never contains CNIC, phone, email, or home address.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "area": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "accountMode": { "type": "string", "enum": ["both", "requester", "helper", "overseas"] },
+        "verificationLevel": { "type": "string", "enum": ["unverified", "basic", "student_verified", "cnic_verified"] },
+        "universityId": { "type": "string", "maxLength": 64 },
+        "universityName": { "type": "string", "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 120 },
+        "ratingAvg": { "type": "number" },
+        "ratingCount": { "type": "integer" },
+        "completedTasksCount": { "type": "integer" },
+        "helperAvailable": { "type": "boolean" },
+        "workingRadiusKm": { "type": "number" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "suspended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "city", "area", "role", "verificationLevel", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Private PII and verification credentials strictly restricted to the account owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "phoneVerified": { "type": "boolean" },
+        "cnicStatus": { "type": "string", "enum": ["none", "pending", "verified", "rejected"] },
+        "cnicMasked": { "type": "string", "maxLength": 24 },
+        "universityEmail": { "type": "string", "maxLength": 160 },
+        "studentIdNumber": { "type": "string", "maxLength": 48 },
+        "savedPaymentMethod": { "type": "string", "enum": ["jazzcash", "easypaisa", "bank_transfer", "card", "international_card"] },
+        "paymentAccountLabel": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "phoneVerified", "cnicStatus", "updatedAt"]
+    },
+    "FamilyProfile": {
+      "title": "FamilyProfile",
+      "description": "Overseas family member profile in Lahore with private address and emergency contact.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "relationship": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "area": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "privateAddress": { "type": "string", "minLength": 4, "maxLength": 240 },
+        "emergencyContactName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "emergencyContactPhone": { "type": "string", "minLength": 5, "maxLength": 32 },
+        "mobilityNotes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "memberName", "relationship", "area", "privateAddress", "emergencyContactName", "emergencyContactPhone", "createdAt", "updatedAt"]
+    },
+    "University": {
+      "title": "University",
+      "description": "Lahore university campus metadata, boundary center, departments, and gates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "shortName": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "domain": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "campusArea": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "radiusKm": { "type": "number" },
+        "departments": { "type": "array" },
+        "gates": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "shortName", "domain", "campusArea", "lat", "lng", "radiusKm", "active", "createdAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Marketplace task across Citywide Lahore, University Campus, and Overseas Family Assistance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "requesterVerified": { "type": "boolean" },
+        "category": { "type": "string", "enum": ["citywide", "university", "overseas"] },
+        "subCategory": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "title": { "type": "string", "minLength": 4, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 8, "maxLength": 1500 },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "open", "offers_received", "negotiating", "helper_selected", "confirmed", "in_progress", "completed", "payment_released", "closed", "cancelled", "disputed", "refunded"]
+        },
+        "pricingMode": { "type": "string", "enum": ["fixed", "open_to_offers"] },
+        "proposedAmountPkr": { "type": "number" },
+        "agreedAmountPkr": { "type": "number" },
+        "platformFeePkr": { "type": "number" },
+        "urgency": { "type": "string", "enum": ["flexible", "today", "urgent"] },
+        "scheduledDate": { "type": "string", "maxLength": 24 },
+        "scheduledTime": { "type": "string", "maxLength": 24 },
+        "estimatedDurationMin": { "type": "integer" },
+        "pickupArea": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "pickupLat": { "type": "number" },
+        "pickupLng": { "type": "number" },
+        "dropoffArea": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "dropoffLat": { "type": "number" },
+        "dropoffLng": { "type": "number" },
+        "distanceKm": { "type": "number" },
+        "universityId": { "type": "string", "maxLength": 64 },
+        "universityName": { "type": "string", "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 120 },
+        "campusGate": { "type": "string", "maxLength": 80 },
+        "specialInstructions": { "type": "string", "maxLength": 600 },
+        "selectedHelperUid": { "type": "string", "maxLength": 128 },
+        "selectedHelperName": { "type": "string", "maxLength": 80 },
+        "selectedOfferId": { "type": "string", "maxLength": 128 },
+        "visitOtp": { "type": "string", "maxLength": 12 },
+        "checkInAt": { "type": "string", "maxLength": 40 },
+        "checkOutAt": { "type": "string", "maxLength": 40 },
+        "visitSummary": { "type": "string", "maxLength": 600 },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "sandbox_authorized", "sandbox_released", "refunded", "disputed"] },
+        "medicalDisclaimerAck": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "requesterUid", "requesterName", "category", "subCategory", "title", "description", "status", "pricingMode", "proposedAmountPkr", "urgency", "pickupArea", "dropoffArea", "createdAt", "updatedAt"]
+    },
+    "TaskPrivateDetails": {
+      "title": "TaskPrivateDetails",
+      "description": "Exact pickup/dropoff street address and emergency contact shared only with the selected helper and requester.",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "exactPickupAddress": { "type": "string", "maxLength": 240 },
+        "exactDropoffAddress": { "type": "string", "maxLength": 240 },
+        "familyMemberName": { "type": "string", "maxLength": 80 },
+        "emergencyContactName": { "type": "string", "maxLength": 80 },
+        "emergencyContactPhone": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "requesterUid", "updatedAt"]
+    },
+    "Offer": {
+      "title": "Offer",
+      "description": "Helper bid or counteroffer on a specific task.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "helperUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "helperName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "helperRating": { "type": "number" },
+        "helperVerified": { "type": "boolean" },
+        "amountPkr": { "type": "number" },
+        "counterAmountPkr": { "type": "number" },
+        "message": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "countered", "accepted", "rejected", "withdrawn"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "helperUid", "helperName", "amountPkr", "status", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Task-scoped real-time message or negotiation update between requester and helper.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "messageType": { "type": "string", "enum": ["text", "offer", "checkin", "system"] },
+        "offerAmountPkr": { "type": "number" },
+        "readByRecipient": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "senderUid", "senderName", "recipientUid", "text", "messageType", "readByRecipient", "createdAt"]
+    },
+    "TaskCheckIn": {
+      "title": "TaskCheckIn",
+      "description": "Check-in, progress, or check-out event recorded during task execution.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "helperUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["arrived", "in_progress", "completed", "checkout"] },
+        "note": { "type": "string", "maxLength": 400 },
+        "areaLabel": { "type": "string", "maxLength": 100 },
+        "otpVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "helperUid", "type", "createdAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Sandbox payment ledger entry for JazzCash, Easypaisa, Bank Transfer, or Card adapter.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskTitle": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "payerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "payeeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grossAmountPkr": { "type": "number" },
+        "platformFeePkr": { "type": "number" },
+        "netPayoutPkr": { "type": "number" },
+        "gateway": { "type": "string", "enum": ["jazzcash", "easypaisa", "bank_transfer", "card", "international_card"] },
+        "status": { "type": "string", "enum": ["sandbox_authorized", "sandbox_released", "refunded", "disputed"] },
+        "referenceCode": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "taskTitle", "payerUid", "payeeUid", "grossAmountPkr", "platformFeePkr", "netPayoutPkr", "gateway", "status", "referenceCode", "createdAt", "updatedAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Mutual 5-star task review with communication, punctuality, and quality ratings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reviewerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reviewerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "revieweeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reviewerRole": { "type": "string", "enum": ["requester", "helper"] },
+        "overallRating": { "type": "integer" },
+        "communicationRating": { "type": "integer" },
+        "punctualityRating": { "type": "integer" },
+        "qualityRating": { "type": "integer" },
+        "comment": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "reviewerUid", "reviewerName", "revieweeUid", "reviewerRole", "overallRating", "communicationRating", "punctualityRating", "qualityRating", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User-scoped notification for bids, chat messages, task status changes, and campus alerts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "type": { "type": "string", "enum": ["offer", "chat", "status", "payment", "verification", "campus"] },
+        "taskId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "title", "body", "type", "read", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Safety incident, payment dispute, or inappropriate behavior report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "taskId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["safety", "dispute", "inappropriate", "emergency"] },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "details": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "investigating", "resolved", "dismissed"] },
+        "adminNotes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterUid", "category", "reason", "details", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable admin action audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetType": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "action", "targetType", "targetId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public-safe user profile documents."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Private PII and verification credentials for the user."
+    },
+    "/users/{userId}/familyProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/FamilyProfile" },
+      "description": "Overseas family member profiles owned by the user."
+    },
+    "/universities/{universityId}": {
+      "schema": { "$ref": "#/entities/University" },
+      "description": "Verified Lahore universities and campus boundaries."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Tasks across Citywide, University, and Overseas categories."
+    },
+    "/tasks/{taskId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/TaskPrivateDetails" },
+      "description": "Exact addresses and emergency contact for a task."
+    },
+    "/tasks/{taskId}/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/Offer" },
+      "description": "Helper offers and counteroffers for a task."
+    },
+    "/tasks/{taskId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Real-time task-scoped chat messages."
+    },
+    "/tasks/{taskId}/checkIns/{checkInId}": {
+      "schema": { "$ref": "#/entities/TaskCheckIn" },
+      "description": "Check-in and check-out milestones for a task."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Sandbox payment and payout transactions."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Mutual ratings and reviews on completed tasks."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User notifications."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Disputes, complaints, and safety reports."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Admin moderation and verification audit logs."
+    }
+  }
+}

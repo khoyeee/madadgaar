@@ -1,0 +1,806 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedEmail() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'connectwithkt5@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // 3. Entity Validation Blueprints (Anti-Update-Gap)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'city', 'area', 'role', 'verificationLevel', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'bio', 'city', 'area', 'role', 'accountMode',
+          'verificationLevel', 'universityId', 'universityName', 'department',
+          'ratingAvg', 'ratingCount', 'completedTasksCount', 'helperAvailable',
+          'workingRadiusKm', 'lat', 'lng', 'suspended', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
+        data.area is string && data.area.size() >= 2 && data.area.size() <= 80 &&
+        data.role in ['user', 'admin'] &&
+        data.verificationLevel in ['unverified', 'basic', 'student_verified', 'cnic_verified'] &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
+        (!('accountMode' in data) || data.accountMode in ['both', 'requester', 'helper', 'overseas']) &&
+        (!('universityId' in data) || (data.universityId is string && data.universityId.size() <= 64)) &&
+        (!('universityName' in data) || (data.universityName is string && data.universityName.size() <= 120)) &&
+        (!('department' in data) || (data.department is string && data.department.size() <= 120)) &&
+        (!('ratingAvg' in data) || (data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5)) &&
+        (!('ratingCount' in data) || (data.ratingCount is int && data.ratingCount >= 0)) &&
+        (!('completedTasksCount' in data) || (data.completedTasksCount is int && data.completedTasksCount >= 0)) &&
+        (!('helperAvailable' in data) || data.helperAvailable is bool) &&
+        (!('workingRadiusKm' in data) || (data.workingRadiusKm is number && data.workingRadiusKm >= 1 && data.workingRadiusKm <= 50)) &&
+        (!('lat' in data) || data.lat is number) &&
+        (!('lng' in data) || data.lng is number) &&
+        (!('suspended' in data) || data.suspended is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'phoneVerified', 'cnicStatus', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'phone', 'phoneVerified', 'cnicStatus', 'cnicMasked',
+          'universityEmail', 'studentIdNumber', 'savedPaymentMethod', 'paymentAccountLabel', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.phoneVerified is bool &&
+        data.cnicStatus in ['none', 'pending', 'verified', 'rejected'] &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+        (!('cnicMasked' in data) || (data.cnicMasked is string && data.cnicMasked.size() <= 24)) &&
+        (!('universityEmail' in data) || (data.universityEmail is string && data.universityEmail.size() <= 160)) &&
+        (!('studentIdNumber' in data) || (data.studentIdNumber is string && data.studentIdNumber.size() <= 48)) &&
+        (!('savedPaymentMethod' in data) || data.savedPaymentMethod in ['jazzcash', 'easypaisa', 'bank_transfer', 'card', 'international_card']) &&
+        (!('paymentAccountLabel' in data) || (data.paymentAccountLabel is string && data.paymentAccountLabel.size() <= 80)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyProfile(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'memberName', 'relationship', 'area',
+          'privateAddress', 'emergencyContactName', 'emergencyContactPhone', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'memberName', 'relationship', 'area',
+          'privateAddress', 'emergencyContactName', 'emergencyContactPhone', 'mobilityNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        data.memberName is string && data.memberName.size() >= 2 && data.memberName.size() <= 80 &&
+        data.relationship is string && data.relationship.size() >= 2 && data.relationship.size() <= 40 &&
+        data.area is string && data.area.size() >= 2 && data.area.size() <= 80 &&
+        data.privateAddress is string && data.privateAddress.size() >= 4 && data.privateAddress.size() <= 240 &&
+        data.emergencyContactName is string && data.emergencyContactName.size() >= 2 && data.emergencyContactName.size() <= 80 &&
+        data.emergencyContactPhone is string && data.emergencyContactPhone.size() >= 5 && data.emergencyContactPhone.size() <= 32 &&
+        (!('mobilityNotes' in data) || (data.mobilityNotes is string && data.mobilityNotes.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUniversity(data) {
+      return data.keys().hasAll(['id', 'name', 'shortName', 'domain', 'campusArea', 'lat', 'lng', 'radiusKm', 'active', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'name', 'shortName', 'domain', 'campusArea', 'lat', 'lng', 'radiusKm', 'departments', 'gates', 'active', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 3 && data.name.size() <= 140 &&
+        data.shortName is string && data.shortName.size() >= 2 && data.shortName.size() <= 24 &&
+        data.domain is string && data.domain.size() >= 3 && data.domain.size() <= 80 &&
+        data.campusArea is string && data.campusArea.size() >= 2 && data.campusArea.size() <= 80 &&
+        data.lat is number && data.lng is number &&
+        data.radiusKm is number && data.radiusKm > 0 && data.radiusKm <= 25 &&
+        data.active is bool &&
+        (!('departments' in data) || (data.departments is list && data.departments.size() <= 25 && (data.departments.size() == 0 || data.departments[0] is string))) &&
+        (!('gates' in data) || (data.gates is list && data.gates.size() <= 15 && (data.gates.size() == 0 || data.gates[0] is string))) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+          'id', 'requesterUid', 'requesterName', 'category', 'subCategory', 'title', 'description',
+          'status', 'pricingMode', 'proposedAmountPkr', 'urgency', 'pickupArea', 'dropoffArea', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'requesterUid', 'requesterName', 'requesterVerified', 'category', 'subCategory',
+          'title', 'description', 'status', 'pricingMode', 'proposedAmountPkr', 'agreedAmountPkr',
+          'platformFeePkr', 'urgency', 'scheduledDate', 'scheduledTime', 'estimatedDurationMin',
+          'pickupArea', 'pickupLat', 'pickupLng', 'dropoffArea', 'dropoffLat', 'dropoffLng',
+          'distanceKm', 'universityId', 'universityName', 'department', 'campusGate',
+          'specialInstructions', 'selectedHelperUid', 'selectedHelperName', 'selectedOfferId',
+          'visitOtp', 'checkInAt', 'checkOutAt', 'visitSummary', 'paymentMethod', 'paymentStatus',
+          'medicalDisclaimerAck', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.requesterUid) &&
+        data.requesterName is string && data.requesterName.size() >= 2 && data.requesterName.size() <= 80 &&
+        (!('requesterVerified' in data) || data.requesterVerified is bool) &&
+        data.category in ['citywide', 'university', 'overseas'] &&
+        data.subCategory is string && data.subCategory.size() >= 2 && data.subCategory.size() <= 60 &&
+        data.title is string && data.title.size() >= 4 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() >= 8 && data.description.size() <= 1500 &&
+        data.status in ['draft', 'open', 'offers_received', 'negotiating', 'helper_selected', 'confirmed', 'in_progress', 'completed', 'payment_released', 'closed', 'cancelled', 'disputed', 'refunded'] &&
+        data.pricingMode in ['fixed', 'open_to_offers'] &&
+        data.proposedAmountPkr is number && data.proposedAmountPkr >= 0 && data.proposedAmountPkr <= 500000 &&
+        (!('agreedAmountPkr' in data) || (data.agreedAmountPkr is number && data.agreedAmountPkr >= 0 && data.agreedAmountPkr <= 500000)) &&
+        (!('platformFeePkr' in data) || (data.platformFeePkr is number && data.platformFeePkr >= 0 && data.platformFeePkr <= 100000)) &&
+        data.urgency in ['flexible', 'today', 'urgent'] &&
+        (!('scheduledDate' in data) || (data.scheduledDate is string && data.scheduledDate.size() <= 24)) &&
+        (!('scheduledTime' in data) || (data.scheduledTime is string && data.scheduledTime.size() <= 24)) &&
+        (!('estimatedDurationMin' in data) || (data.estimatedDurationMin is int && data.estimatedDurationMin >= 5 && data.estimatedDurationMin <= 1440)) &&
+        data.pickupArea is string && data.pickupArea.size() >= 2 && data.pickupArea.size() <= 100 &&
+        (!('pickupLat' in data) || data.pickupLat is number) &&
+        (!('pickupLng' in data) || data.pickupLng is number) &&
+        data.dropoffArea is string && data.dropoffArea.size() >= 2 && data.dropoffArea.size() <= 100 &&
+        (!('dropoffLat' in data) || data.dropoffLat is number) &&
+        (!('dropoffLng' in data) || data.dropoffLng is number) &&
+        (!('distanceKm' in data) || (data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 500)) &&
+        (!('universityId' in data) || (data.universityId is string && data.universityId.size() <= 64)) &&
+        (!('universityName' in data) || (data.universityName is string && data.universityName.size() <= 120)) &&
+        (!('department' in data) || (data.department is string && data.department.size() <= 120)) &&
+        (!('campusGate' in data) || (data.campusGate is string && data.campusGate.size() <= 80)) &&
+        (!('specialInstructions' in data) || (data.specialInstructions is string && data.specialInstructions.size() <= 600)) &&
+        (!('selectedHelperUid' in data) || (data.selectedHelperUid is string && data.selectedHelperUid.size() <= 128)) &&
+        (!('selectedHelperName' in data) || (data.selectedHelperName is string && data.selectedHelperName.size() <= 80)) &&
+        (!('selectedOfferId' in data) || (data.selectedOfferId is string && data.selectedOfferId.size() <= 128)) &&
+        (!('visitOtp' in data) || (data.visitOtp is string && data.visitOtp.size() <= 12)) &&
+        (!('checkInAt' in data) || (data.checkInAt is string && data.checkInAt.size() <= 40)) &&
+        (!('checkOutAt' in data) || (data.checkOutAt is string && data.checkOutAt.size() <= 40)) &&
+        (!('visitSummary' in data) || (data.visitSummary is string && data.visitSummary.size() <= 600)) &&
+        (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 40)) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'sandbox_authorized', 'sandbox_released', 'refunded', 'disputed']) &&
+        (!('medicalDisclaimerAck' in data) || data.medicalDisclaimerAck is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTaskPrivateDetails(data) {
+      return data.keys().hasAll(['taskId', 'requesterUid', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'taskId', 'requesterUid', 'exactPickupAddress', 'exactDropoffAddress',
+          'familyMemberName', 'emergencyContactName', 'emergencyContactPhone', 'updatedAt'
+        ]) &&
+        isValidId(data.taskId) &&
+        isValidId(data.requesterUid) &&
+        (!('exactPickupAddress' in data) || (data.exactPickupAddress is string && data.exactPickupAddress.size() <= 240)) &&
+        (!('exactDropoffAddress' in data) || (data.exactDropoffAddress is string && data.exactDropoffAddress.size() <= 240)) &&
+        (!('familyMemberName' in data) || (data.familyMemberName is string && data.familyMemberName.size() <= 80)) &&
+        (!('emergencyContactName' in data) || (data.emergencyContactName is string && data.emergencyContactName.size() <= 80)) &&
+        (!('emergencyContactPhone' in data) || (data.emergencyContactPhone is string && data.emergencyContactPhone.size() <= 32)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOffer(data) {
+      return data.keys().hasAll(['id', 'taskId', 'helperUid', 'helperName', 'amountPkr', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'taskId', 'helperUid', 'helperName', 'helperRating', 'helperVerified',
+          'amountPkr', 'counterAmountPkr', 'message', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.taskId) &&
+        isValidId(data.helperUid) &&
+        data.helperName is string && data.helperName.size() >= 2 && data.helperName.size() <= 80 &&
+        (!('helperRating' in data) || (data.helperRating is number && data.helperRating >= 0 && data.helperRating <= 5)) &&
+        (!('helperVerified' in data) || data.helperVerified is bool) &&
+        data.amountPkr is number && data.amountPkr >= 50 && data.amountPkr <= 500000 &&
+        (!('counterAmountPkr' in data) || (data.counterAmountPkr is number && data.counterAmountPkr >= 50 && data.counterAmountPkr <= 500000)) &&
+        (!('message' in data) || (data.message is string && data.message.size() <= 500)) &&
+        data.status in ['pending', 'countered', 'accepted', 'rejected', 'withdrawn'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll([
+          'id', 'taskId', 'senderUid', 'senderName', 'recipientUid', 'text', 'messageType', 'readByRecipient', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'taskId', 'senderUid', 'senderName', 'recipientUid', 'text', 'messageType',
+          'offerAmountPkr', 'readByRecipient', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.taskId) &&
+        isValidId(data.senderUid) &&
+        isValidId(data.recipientUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.messageType in ['text', 'offer', 'checkin', 'system'] &&
+        (!('offerAmountPkr' in data) || (data.offerAmountPkr is number && data.offerAmountPkr >= 0 && data.offerAmountPkr <= 500000)) &&
+        data.readByRecipient is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCheckIn(data) {
+      return data.keys().hasAll(['id', 'taskId', 'helperUid', 'type', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'taskId', 'helperUid', 'type', 'note', 'areaLabel', 'otpVerified', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.taskId) &&
+        isValidId(data.helperUid) &&
+        data.type in ['arrived', 'in_progress', 'completed', 'checkout'] &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 400)) &&
+        (!('areaLabel' in data) || (data.areaLabel is string && data.areaLabel.size() <= 100)) &&
+        (!('otpVerified' in data) || data.otpVerified is bool) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll([
+          'id', 'taskId', 'taskTitle', 'payerUid', 'payeeUid', 'grossAmountPkr',
+          'platformFeePkr', 'netPayoutPkr', 'gateway', 'status', 'referenceCode', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'taskId', 'taskTitle', 'payerUid', 'payeeUid', 'grossAmountPkr',
+          'platformFeePkr', 'netPayoutPkr', 'gateway', 'status', 'referenceCode', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.taskId) &&
+        isValidId(data.payerUid) &&
+        isValidId(data.payeeUid) &&
+        data.taskTitle is string && data.taskTitle.size() >= 2 && data.taskTitle.size() <= 140 &&
+        data.grossAmountPkr is number && data.grossAmountPkr >= 0 && data.grossAmountPkr <= 500000 &&
+        data.platformFeePkr is number && data.platformFeePkr >= 0 && data.platformFeePkr <= 100000 &&
+        data.netPayoutPkr is number && data.netPayoutPkr >= 0 && data.netPayoutPkr <= 500000 &&
+        data.gateway in ['jazzcash', 'easypaisa', 'bank_transfer', 'card', 'international_card'] &&
+        data.status in ['sandbox_authorized', 'sandbox_released', 'refunded', 'disputed'] &&
+        data.referenceCode is string && data.referenceCode.size() >= 4 && data.referenceCode.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll([
+          'id', 'taskId', 'reviewerUid', 'reviewerName', 'revieweeUid', 'reviewerRole',
+          'overallRating', 'communicationRating', 'punctualityRating', 'qualityRating', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'taskId', 'reviewerUid', 'reviewerName', 'revieweeUid', 'reviewerRole',
+          'overallRating', 'communicationRating', 'punctualityRating', 'qualityRating', 'comment', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.taskId) &&
+        isValidId(data.reviewerUid) &&
+        isValidId(data.revieweeUid) &&
+        data.reviewerName is string && data.reviewerName.size() >= 2 && data.reviewerName.size() <= 80 &&
+        data.reviewerRole in ['requester', 'helper'] &&
+        data.overallRating is int && data.overallRating >= 1 && data.overallRating <= 5 &&
+        data.communicationRating is int && data.communicationRating >= 1 && data.communicationRating <= 5 &&
+        data.punctualityRating is int && data.punctualityRating >= 1 && data.punctualityRating <= 5 &&
+        data.qualityRating is int && data.qualityRating >= 1 && data.qualityRating <= 5 &&
+        (!('comment' in data) || (data.comment is string && data.comment.size() <= 600)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'recipientUid', 'title', 'body', 'type', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'recipientUid', 'title', 'body', 'type', 'taskId', 'read', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.recipientUid) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.body is string && data.body.size() >= 2 && data.body.size() <= 300 &&
+        data.type in ['offer', 'chat', 'status', 'payment', 'verification', 'campus'] &&
+        (!('taskId' in data) || (data.taskId is string && data.taskId.size() <= 128)) &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['id', 'reporterUid', 'category', 'reason', 'details', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'reporterUid', 'targetUid', 'taskId', 'category', 'reason', 'details', 'status', 'adminNotes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.reporterUid) &&
+        (!('targetUid' in data) || (data.targetUid is string && data.targetUid.size() <= 128)) &&
+        (!('taskId' in data) || (data.taskId is string && data.taskId.size() <= 128)) &&
+        data.category in ['safety', 'dispute', 'inappropriate', 'emergency'] &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 140 &&
+        data.details is string && data.details.size() >= 5 && data.details.size() <= 1000 &&
+        data.status in ['open', 'investigating', 'resolved', 'dismissed'] &&
+        (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'actorUid', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.actorUid) &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+        data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 40 &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+        data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    // 4. Collection Rules
+
+    // Admins Registry (read-only by owner or existing admin)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // Users (Public-Safe Profile + Private PII Split)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        resource.data.helperAvailable == true ||
+        resource.data.uid == request.auth.uid ||
+        resource.data.role == 'user'
+      );
+      allow create: if isValidId(userId) &&
+        isVerifiedEmail() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().role == 'user' &&
+            incoming().verificationLevel in ['unverified', 'basic']
+          )
+        );
+      allow update: if isValidId(userId) &&
+        isVerifiedEmail() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().suspended == existing().suspended &&
+            (
+              incoming().verificationLevel == existing().verificationLevel ||
+              (incoming().verificationLevel in ['basic', 'student_verified'] &&
+                ('universityId' in incoming()) &&
+                exists(/databases/$(database)/documents/universities/$(incoming().universityId)))
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'bio', 'city', 'area', 'accountMode',
+              'verificationLevel', 'universityId', 'universityName', 'department',
+              'helperAvailable', 'workingRadiusKm', 'lat', 'lng', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId) && isValidId(docId) &&
+          docId == 'info' &&
+          isVerifiedEmail() &&
+          isOwner(userId) &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == userId &&
+          incoming().cnicStatus in ['none', 'pending'] &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) &&
+          docId == 'info' &&
+          isVerifiedEmail() &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              isOwner(userId) &&
+              (incoming().cnicStatus == existing().cnicStatus || incoming().cnicStatus == 'pending') &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'phone', 'phoneVerified', 'cnicStatus', 'cnicMasked',
+                'universityEmail', 'studentIdNumber', 'savedPaymentMethod', 'paymentAccountLabel', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if false;
+      }
+
+      match /familyProfiles/{profileId} {
+        allow get: if isValidId(userId) && isValidId(profileId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isBootstrappedAdmin() || resource.data.ownerUid == request.auth.uid);
+        allow create: if isValidId(userId) && isValidId(profileId) &&
+          isVerifiedEmail() &&
+          isOwner(userId) &&
+          isValidFamilyProfile(incoming()) &&
+          incoming().id == profileId &&
+          incoming().ownerUid == userId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(profileId) &&
+          isVerifiedEmail() &&
+          isOwner(userId) &&
+          isValidFamilyProfile(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'memberName', 'relationship', 'area', 'privateAddress',
+            'emergencyContactName', 'emergencyContactPhone', 'mobilityNotes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(profileId) && isVerifiedEmail() && isOwner(userId);
+      }
+    }
+
+    // Universities (Campus catalog)
+    match /universities/{universityId} {
+      allow get: if isValidId(universityId) && isSignedIn();
+      allow list: if isSignedIn() && (isBootstrappedAdmin() || resource.data.active == true);
+      allow create: if isValidId(universityId) &&
+        isValidUniversity(incoming()) &&
+        incoming().id == universityId &&
+        incoming().createdAt == request.time && (
+          isAdmin() || (
+            isVerifiedEmail() &&
+            universityId in ['pu-lahore', 'lums-lahore', 'uet-lahore', 'fast-lahore', 'comsats-lahore', 'umt-lahore', 'kinnaird-lahore', 'bnu-lahore']
+          )
+        );
+      allow update: if isValidId(universityId) &&
+        isAdmin() &&
+        isValidUniversity(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(universityId) && isAdmin();
+    }
+
+    // Tasks & Subcollections (Master Gate)
+    match /tasks/{taskId} {
+      function isTaskRequester() {
+        return isSignedIn() && existing().requesterUid == request.auth.uid;
+      }
+
+      function isTaskSelectedHelper() {
+        return isSignedIn() && ('selectedHelperUid' in existing()) && existing().selectedHelperUid == request.auth.uid;
+      }
+
+      function isTaskTerminal() {
+        return existing().status in ['closed', 'cancelled', 'refunded'];
+      }
+
+      allow get: if isValidId(taskId) && isSignedIn() && (
+        isAdmin() ||
+        isTaskRequester() ||
+        isTaskSelectedHelper() ||
+        existing().category != 'university' ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.universityId == existing().universityId
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        resource.data.requesterUid == request.auth.uid ||
+        resource.data.selectedHelperUid == request.auth.uid ||
+        resource.data.category in ['citywide', 'overseas'] ||
+        (resource.data.category == 'university' && resource.data.universityId is string)
+      );
+
+      allow create: if isValidId(taskId) &&
+        isVerifiedEmail() &&
+        isValidTask(incoming()) &&
+        incoming().id == taskId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            incoming().requesterUid == request.auth.uid &&
+            incoming().status in ['draft', 'open'] &&
+            (incoming().category != 'university' || (
+              ('universityId' in incoming()) &&
+              exists(/databases/$(database)/documents/universities/$(incoming().universityId)) &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.universityId == incoming().universityId &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationLevel in ['student_verified', 'cnic_verified']
+            ))
+          )
+        );
+
+      allow update: if isValidId(taskId) &&
+        isVerifiedEmail() &&
+        isValidTask(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().requesterUid == existing().requesterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            !isTaskTerminal() && (
+              // Action 1: Requester edits task before helper lock
+              (isTaskRequester() &&
+                existing().status in ['draft', 'open', 'offers_received', 'negotiating'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'title', 'description', 'subCategory', 'pricingMode', 'proposedAmountPkr',
+                  'urgency', 'scheduledDate', 'scheduledTime', 'estimatedDurationMin',
+                  'pickupArea', 'pickupLat', 'pickupLng', 'dropoffArea', 'dropoffLat', 'dropoffLng',
+                  'distanceKm', 'specialInstructions', 'status', 'updatedAt'
+                ])) ||
+              // Action 2: Requester selects helper / updates status / confirms payment
+              (isTaskRequester() &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'agreedAmountPkr', 'platformFeePkr', 'selectedHelperUid',
+                  'selectedHelperName', 'selectedOfferId', 'visitOtp', 'paymentMethod',
+                  'paymentStatus', 'updatedAt'
+                ])) ||
+              // Action 3: Helper posts offer flag or progresses assigned task & check-in/out
+              ((existing().status in ['open', 'offers_received'] && incoming().status in ['offers_received', 'negotiating']) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              (isTaskSelectedHelper() &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'checkInAt', 'checkOutAt', 'visitSummary', 'updatedAt'
+                ]))
+            )
+          )
+        );
+
+      allow delete: if isValidId(taskId) && isAdmin();
+
+      // Task Private Address & Emergency Contact (Strict Master Gate)
+      match /private/{docId} {
+        allow get: if isValidId(taskId) && isValidId(docId) && isSignedIn() && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/tasks/$(taskId)).data.requesterUid == request.auth.uid ||
+          get(/databases/$(database)/documents/tasks/$(taskId)).data.selectedHelperUid == request.auth.uid
+        );
+        allow list: if false;
+        allow create: if isValidId(taskId) && isValidId(docId) &&
+          docId == 'details' &&
+          isVerifiedEmail() &&
+          isValidTaskPrivateDetails(incoming()) &&
+          incoming().taskId == taskId &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              incoming().requesterUid == request.auth.uid &&
+              get(/databases/$(database)/documents/tasks/$(taskId)).data.requesterUid == request.auth.uid
+            )
+          );
+        allow update: if isValidId(taskId) && isValidId(docId) &&
+          docId == 'details' &&
+          isVerifiedEmail() &&
+          isValidTaskPrivateDetails(incoming()) &&
+          incoming().taskId == existing().taskId &&
+          incoming().requesterUid == existing().requesterUid &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            get(/databases/$(database)/documents/tasks/$(taskId)).data.requesterUid == request.auth.uid
+          );
+        allow delete: if false;
+      }
+
+      // Offers Subcollection (Master Gate)
+      match /offers/{offerId} {
+        allow get: if isValidId(taskId) && isValidId(offerId) && isSignedIn();
+        allow list: if isSignedIn() && resource.data.taskId == taskId;
+        allow create: if isValidId(taskId) && isValidId(offerId) &&
+          isVerifiedEmail() &&
+          isValidOffer(incoming()) &&
+          incoming().id == offerId &&
+          incoming().taskId == taskId &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/tasks/$(taskId)) && (
+            isAdmin() || (
+              incoming().helperUid == request.auth.uid &&
+              get(/databases/$(database)/documents/tasks/$(taskId)).data.requesterUid != request.auth.uid &&
+              get(/databases/$(database)/documents/tasks/$(taskId)).data.status in ['open', 'offers_received', 'negotiating']
+            )
+          );
+        allow update: if isValidId(taskId) && isValidId(offerId) &&
+          isVerifiedEmail() &&
+          isValidOffer(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().taskId == existing().taskId &&
+          incoming().helperUid == existing().helperUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (existing().helperUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['amountPkr', 'message', 'status', 'updatedAt'])) ||
+            (get(/databases/$(database)/documents/tasks/$(taskId)).data.requesterUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['counterAmountPkr', 'status', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+
+      // Real-Time Chat Messages Subcollection (Master Gate)
+      match /messages/{messageId} {
+        allow get: if isValidId(taskId) && isValidId(messageId) && isSignedIn() && (
+          isAdmin() ||
+          existing().senderUid == request.auth.uid ||
+          existing().recipientUid == request.auth.uid
+        );
+        allow list: if isSignedIn() && resource.data.taskId == taskId && (
+          isBootstrappedAdmin() ||
+          resource.data.senderUid == request.auth.uid ||
+          resource.data.recipientUid == request.auth.uid
+        );
+        allow create: if isValidId(taskId) && isValidId(messageId) &&
+          isVerifiedEmail() &&
+          isValidMessage(incoming()) &&
+          incoming().id == messageId &&
+          incoming().taskId == taskId &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/tasks/$(taskId));
+        allow update: if isValidId(taskId) && isValidId(messageId) &&
+          isVerifiedEmail() &&
+          isValidMessage(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().taskId == existing().taskId &&
+          incoming().senderUid == existing().senderUid &&
+          incoming().recipientUid == existing().recipientUid &&
+          incoming().createdAt == existing().createdAt &&
+          existing().recipientUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['readByRecipient']);
+        allow delete: if false;
+      }
+
+      // Task Check-Ins Subcollection (Master Gate)
+      match /checkIns/{checkInId} {
+        allow get: if isValidId(taskId) && isValidId(checkInId) && isSignedIn() && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/tasks/$(taskId)).data.requesterUid == request.auth.uid ||
+          get(/databases/$(database)/documents/tasks/$(taskId)).data.selectedHelperUid == request.auth.uid
+        );
+        allow list: if isSignedIn() && resource.data.taskId == taskId;
+        allow create: if isValidId(taskId) && isValidId(checkInId) &&
+          isVerifiedEmail() &&
+          isValidCheckIn(incoming()) &&
+          incoming().id == checkInId &&
+          incoming().taskId == taskId &&
+          incoming().helperUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          get(/databases/$(database)/documents/tasks/$(taskId)).data.selectedHelperUid == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+
+    // Sandbox Payment Transactions
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && isSignedIn() && (
+        isAdmin() ||
+        existing().payerUid == request.auth.uid ||
+        existing().payeeUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        resource.data.payerUid == request.auth.uid ||
+        resource.data.payeeUid == request.auth.uid
+      );
+      allow create: if isValidId(txId) &&
+        isVerifiedEmail() &&
+        isValidTransaction(incoming()) &&
+        incoming().id == txId &&
+        incoming().payerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/tasks/$(incoming().taskId)) &&
+        get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.requesterUid == request.auth.uid;
+      allow update: if isValidId(txId) &&
+        isVerifiedEmail() &&
+        isValidTransaction(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().taskId == existing().taskId &&
+        incoming().payerUid == existing().payerUid &&
+        incoming().payeeUid == existing().payeeUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().payerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Mutual Reviews
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && isSignedIn();
+      allow list: if isSignedIn() && (resource.data.revieweeUid is string);
+      allow create: if isValidId(reviewId) &&
+        isVerifiedEmail() &&
+        isValidReview(incoming()) &&
+        incoming().id == reviewId &&
+        incoming().reviewerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/tasks/$(incoming().taskId)) &&
+        get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.status in ['completed', 'payment_released', 'closed'] && (
+          get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.requesterUid == request.auth.uid ||
+          get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.selectedHelperUid == request.auth.uid
+        );
+      allow update, delete: if false;
+    }
+
+    // Notifications (Strictly recipient-scoped)
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (existing().recipientUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isBootstrappedAdmin() || resource.data.recipientUid == request.auth.uid);
+      allow create: if isValidId(notifId) &&
+        isVerifiedEmail() &&
+        isValidNotification(incoming()) &&
+        incoming().id == notifId &&
+        incoming().read == false &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(notifId) &&
+        isVerifiedEmail() &&
+        isValidNotification(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().recipientUid == existing().recipientUid &&
+        incoming().createdAt == existing().createdAt &&
+        existing().recipientUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isValidId(notifId) && isSignedIn() && existing().recipientUid == request.auth.uid;
+    }
+
+    // Safety Reports & Disputes
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (existing().reporterUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isBootstrappedAdmin() || resource.data.reporterUid == request.auth.uid);
+      allow create: if isValidId(reportId) &&
+        isVerifiedEmail() &&
+        isValidReport(incoming()) &&
+        incoming().id == reportId &&
+        incoming().reporterUid == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) &&
+        isAdmin() &&
+        isValidReport(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().reporterUid == existing().reporterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Audit Logs (Admin only)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(logId) &&
+        isAdmin() &&
+        isValidAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
