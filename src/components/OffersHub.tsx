@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Calendar,
   CheckCircle2,
   Clock,
   MapPin,
   MessageSquare,
   Plus,
+  Send,
   ShieldCheck,
   Star,
   User as UserIcon,
@@ -22,21 +24,25 @@ import {
   updateOwnOffer,
   updateTaskFields,
 } from '../services/firestoreService';
-import { TaskItem, TaskOffer, UserProfile } from '../types';
+import { TaskCategory, TaskItem, TaskOffer, UserProfile } from '../types';
 
 interface OffersHubProps {
   userProfile: UserProfile | null;
   tasks: TaskItem[];
+  availableTasks: TaskItem[];
+  usersById: Map<string, UserProfile>;
   receivedOffers: TaskOffer[];
   myOffers: TaskOffer[];
+  myOfferByTaskId: Map<string, TaskOffer>;
   onRequireSignIn: () => void;
   onOpenTask: (taskId: string) => void;
+  onSendOffer: (task: TaskItem) => void;
   onOpenUserProfile: (uid: string) => void;
   onBrowseTasks: () => void;
   onPostTask: () => void;
 }
 
-type OffersTab = 'received' | 'my_offers' | 'my_posted';
+type OffersTab = 'browse' | 'received' | 'my_offers' | 'my_posted';
 
 const OFFER_STATUS_BADGE: Record<
   TaskOffer['status'],
@@ -62,6 +68,12 @@ const OFFER_STATUS_BADGE: Record<
     label: 'Withdrawn',
     cls: 'bg-slate-100 text-slate-600 border-slate-200',
   },
+};
+
+const CATEGORY_LABEL: Record<TaskCategory, string> = {
+  citywide: 'Citywide Lahore',
+  university: 'University Campus',
+  overseas: 'Overseas Family Care',
 };
 
 function getFriendlyTaskStatus(status: TaskItem['status']): string {
@@ -104,21 +116,18 @@ function formatOfferDate(val: unknown): string {
 export const OffersHub: React.FC<OffersHubProps> = ({
   userProfile,
   tasks,
+  availableTasks,
+  usersById,
   receivedOffers,
   myOffers,
+  myOfferByTaskId,
   onRequireSignIn,
   onOpenTask,
+  onSendOffer,
   onOpenUserProfile,
   onBrowseTasks,
   onPostTask,
 }) => {
-  const [activeTab, setActiveTab] = useState<OffersTab>('received');
-  const [selectedTaskFilter, setSelectedTaskFilter] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<'newest' | 'lowest_price' | 'highest_rating'>('newest');
-  const [myOfferFilter, setMyOfferFilter] = useState<'all' | 'pending' | 'accepted' | 'rejected'>('all');
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-
   const unseenReceivedCount = useMemo(
     () =>
       receivedOffers.filter(
@@ -126,6 +135,17 @@ export const OffersHub: React.FC<OffersHubProps> = ({
       ).length,
     [receivedOffers]
   );
+
+  const [activeTab, setActiveTab] = useState<OffersTab>(() =>
+    unseenReceivedCount > 0 ? 'received' : 'browse'
+  );
+  const [browseCat, setBrowseCat] = useState<'all' | TaskCategory>('all');
+  const [browseSearch, setBrowseSearch] = useState('');
+  const [selectedTaskFilter, setSelectedTaskFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'lowest_price' | 'highest_rating'>('newest');
+  const [myOfferFilter, setMyOfferFilter] = useState<'all' | 'pending' | 'accepted' | 'rejected'>('all');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Automatically clear unseen count when viewing Received Offers
   useEffect(() => {
@@ -145,6 +165,21 @@ export const OffersHub: React.FC<OffersHubProps> = ({
     () => tasks.filter((t) => t.requesterUid === userProfile?.uid),
     [tasks, userProfile?.uid]
   );
+
+  const filteredAvailableTasks = useMemo(() => {
+    const q = browseSearch.trim().toLowerCase();
+    return availableTasks.filter((task) => {
+      if (browseCat !== 'all' && task.category !== browseCat) return false;
+      if (!q) return true;
+      return (
+        task.title.toLowerCase().includes(q) ||
+        task.description.toLowerCase().includes(q) ||
+        task.pickupArea.toLowerCase().includes(q) ||
+        task.dropoffArea.toLowerCase().includes(q) ||
+        task.requesterName.toLowerCase().includes(q)
+      );
+    });
+  }, [availableTasks, browseCat, browseSearch]);
 
   const filteredReceivedOffers = useMemo(() => {
     const base =
@@ -176,7 +211,7 @@ export const OffersHub: React.FC<OffersHubProps> = ({
       <div className="bg-white border border-slate-200 rounded-3xl p-8 text-center space-y-4">
         <h2 className="text-xl font-bold text-slate-900">Sign in to manage Offers</h2>
         <p className="text-sm text-slate-600 max-w-md mx-auto">
-          View offers received on your posted tasks, compare helper prices, accept or reject bids, and track offers you sent to others.
+          Browse available tasks posted across Lahore, send offers, compare helper prices, and track received bids.
         </p>
         <button
           type="button"
@@ -259,7 +294,7 @@ export const OffersHub: React.FC<OffersHubProps> = ({
         <div className="space-y-1">
           <h1 className="text-2xl font-bold text-slate-900">Offers & Task Management</h1>
           <p className="text-sm text-slate-600">
-            Compare received helper bids, assign tasks safely, and track offers you sent across Lahore.
+            Browse active tasks from other members, send offers, compare received bids, and manage your posted tasks.
           </p>
         </div>
 
@@ -269,7 +304,7 @@ export const OffersHub: React.FC<OffersHubProps> = ({
             onClick={onBrowseTasks}
             className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-50"
           >
-            Browse Tasks
+            Explore Map & Filters
           </button>
           <button
             type="button"
@@ -285,6 +320,17 @@ export const OffersHub: React.FC<OffersHubProps> = ({
       {/* Section Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setActiveTab('browse')}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold ${
+              activeTab === 'browse'
+                ? 'bg-white text-[#0B5D4B] shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Available Tasks ({availableTasks.length})
+          </button>
           <button
             type="button"
             onClick={() => setActiveTab('received')}
@@ -340,6 +386,191 @@ export const OffersHub: React.FC<OffersHubProps> = ({
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           )}
           <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {/* TAB 0: AVAILABLE / BROWSE TASKS FROM OTHER USERS */}
+      {activeTab === 'browse' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {(['all', 'citywide', 'university', 'overseas'] as const).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setBrowseCat(cat)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize ${
+                    browseCat === cat
+                      ? 'bg-[#0B5D4B] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            <input
+              type="text"
+              value={browseSearch}
+              onChange={(e) => setBrowseSearch(e.target.value)}
+              placeholder="Search title, area, or requester..."
+              className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs w-full sm:w-64 focus:outline-none focus:border-[#0B5D4B]"
+            />
+          </div>
+
+          {filteredAvailableTasks.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-3xl p-8 text-center space-y-3">
+              <p className="text-sm text-slate-600">
+                No active tasks from other users match this filter right now. New tasks posted by community members appear here automatically in real time.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setBrowseCat('all');
+                  setBrowseSearch('');
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Show All Categories
+              </button>
+            </div>
+          ) : (
+            <div className="grid md:grid-cols-2 gap-4">
+              {filteredAvailableTasks.map((task) => {
+                const requester = usersById.get(task.requesterUid);
+                const requesterName = requester?.displayName || task.requesterName;
+                const existingOffer = myOfferByTaskId.get(task.id);
+                const existingBadge = existingOffer ? OFFER_STATUS_BADGE[existingOffer.status] : null;
+
+                return (
+                  <div
+                    key={task.id}
+                    className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4 hover:border-[#0B5D4B]/45 transition-colors"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-1.5 text-slate-600 truncate">
+                          <span className="font-semibold text-[#0B5D4B]">
+                            {CATEGORY_LABEL[task.category]}
+                          </span>
+                          <span>·</span>
+                          <span className="truncate">{task.subCategory}</span>
+                        </div>
+                        <span className="font-semibold text-slate-700 capitalize shrink-0">
+                          {task.urgency}
+                        </span>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenTask(task.id)}
+                          className="text-left text-base font-bold text-slate-900 hover:text-[#0B5D4B]"
+                        >
+                          {task.title}
+                        </button>
+                        <p className="text-sm text-slate-600 mt-1 line-clamp-2 leading-relaxed">
+                          {task.description}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                        <span className="inline-flex items-center gap-1 font-medium text-slate-800">
+                          <MapPin className="w-3.5 h-3.5 text-[#0B5D4B]" />
+                          {task.pickupArea} → {task.dropoffArea}
+                        </span>
+                        {(task.scheduledDate || task.scheduledTime) && (
+                          <span className="inline-flex items-center gap-1 text-slate-500">
+                            <Calendar className="w-3.5 h-3.5" />
+                            {task.scheduledDate || 'Flexible'}
+                            {task.scheduledTime ? ` ${task.scheduledTime}` : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Requester Profile Info + Offered Payment + Posted Date */}
+                      <div className="p-3 rounded-xl bg-[#F8FAF9] border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {requester?.photoURL ? (
+                            <img
+                              src={requester.photoURL}
+                              alt={requesterName}
+                              referrerPolicy="no-referrer"
+                              className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-full bg-emerald-50 border border-emerald-200 text-[#0B5D4B] flex items-center justify-center font-bold text-xs shrink-0">
+                              {requesterName.slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => onOpenUserProfile(task.requesterUid)}
+                                className="font-semibold text-slate-900 hover:text-[#0B5D4B] underline truncate"
+                              >
+                                {requesterName}
+                              </button>
+                              {task.requesterVerified && (
+                                <ShieldCheck className="w-3.5 h-3.5 text-[#0B5D4B] shrink-0" />
+                              )}
+                              {typeof requester?.ratingAvg === 'number' && (
+                                <span className="text-amber-700 font-semibold tabular-nums">
+                                  ★ {requester.ratingAvg.toFixed(1)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {requester?.area ? `${requester.area}, ${requester.city} · ` : ''}
+                              Posted {formatOfferDate(task.createdAt)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="text-base font-bold text-slate-900 font-mono-tabular">
+                            {formatPkr(task.proposedAmountPkr)}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {task.pricingMode === 'fixed' ? 'Fixed budget' : 'Open to offers'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => onOpenTask(task.id)}
+                        className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50"
+                      >
+                        Open Details
+                      </button>
+
+                      {existingBadge ? (
+                        <span
+                          className={`px-3 py-1.5 rounded-full border text-xs font-semibold ${existingBadge.cls}`}
+                        >
+                          {existingBadge.label} ({formatPkr(existingOffer!.counterAmountPkr || existingOffer!.amountPkr)})
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSendOffer(task)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B5D4B] text-white text-xs font-semibold hover:bg-[#094A3B]"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          Send Offer
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

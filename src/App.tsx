@@ -6,6 +6,7 @@ import {
   Bell,
   Briefcase,
   CheckCircle2,
+  Clock,
   Compass,
   Globe2,
   GraduationCap,
@@ -20,6 +21,7 @@ import {
   Tag,
   User as UserIcon,
   X,
+  XCircle,
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { CreateTaskModal } from './components/CreateTaskModal';
@@ -49,12 +51,17 @@ import {
   OperationType,
 } from './lib/firebase';
 import {
+  acceptOfferAndLockTask,
   ensureCanonicalUniversities,
   ensureUserDocuments,
   formatRelativeTime,
+  isTaskAvailableForOffers,
   markNotificationRead,
+  rejectTaskOffer,
+  subscribeAllPublicUsers,
   subscribeMyOffers,
   subscribeReceivedOffers,
+  subscribeVisibleTasks,
   timestampToMs,
 } from './services/firestoreService';
 import {
@@ -209,6 +216,7 @@ export default function App() {
   const [universities, setUniversities] = useState<University[]>(
     CANONICAL_UNIVERSITIES as University[]
   );
+  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [helpers, setHelpers] = useState<UserProfile[]>([]);
   const [familyProfiles, setFamilyProfiles] = useState<FamilyProfile[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -226,12 +234,14 @@ export default function App() {
   const [inspectedUserUid, setInspectedUserUid] = useState<string | null>(null);
   const [inspectedUserDoc, setInspectedUserDoc] = useState<UserProfile | null>(null);
   const [inspectedReviews, setInspectedReviews] = useState<ReviewItem[]>([]);
+  const [myTasksOfferBusyId, setMyTasksOfferBusyId] = useState<string | null>(null);
+  const [myTasksOfferMsg, setMyTasksOfferMsg] = useState<string | null>(null);
 
   // Explore & MyTasks filters
   const [exploreCat, setExploreCat] = useState<'all' | TaskCategory>('all');
   const [exploreSearch, setExploreSearch] = useState('');
   const [exploreUrgency, setExploreUrgency] = useState<'all' | 'urgent' | 'today' | 'flexible'>('all');
-  const [exploreRadiusKm, setExploreRadiusKm] = useState<number>(25);
+  const [exploreRadiusKm, setExploreRadiusKm] = useState<number>(50);
   const [myTasksTab, setMyTasksTab] = useState<'posted' | 'accepted'>('posted');
 
   const t = TRANSLATIONS[language];
@@ -274,6 +284,7 @@ export default function App() {
         setUserProfile(null);
         setPrivateInfo(null);
         setTasks([]);
+        setAllUsers([]);
         setHelpers([]);
         setFamilyProfiles([]);
         setNotifications([]);
@@ -300,13 +311,10 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
     );
 
-    const unsubHelpers = onSnapshot(
-      query(collection(db, 'users'), where('helperAvailable', '==', true)),
-      (snap) => {
-        setHelpers(snap.docs.map((d) => d.data() as UserProfile));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
-    );
+    const unsubUsers = subscribeAllPublicUsers((list) => {
+      setAllUsers(list);
+      setHelpers(list.filter((u) => u.helperAvailable));
+    });
 
     const unsubPriv = onSnapshot(
       doc(db, 'users', uid, 'private', 'info'),
@@ -337,20 +345,10 @@ export default function App() {
     );
 
     setTasksLoading(true);
-    const unsubTasks = onSnapshot(
-      collection(db, 'tasks'),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as TaskItem)
-          .sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
-        setTasks(list);
-        setTasksLoading(false);
-      },
-      (err) => {
-        setTasksLoading(false);
-        handleFirestoreError(err, OperationType.LIST, 'tasks');
-      }
-    );
+    const unsubTasks = subscribeVisibleTasks(uid, (list) => {
+      setTasks(list);
+      setTasksLoading(false);
+    });
 
     const unsubNotifs = onSnapshot(
       query(collection(db, 'notifications'), where('recipientUid', '==', uid)),
@@ -396,7 +394,7 @@ export default function App() {
 
     return () => {
       unsubMyProfile();
-      unsubHelpers();
+      unsubUsers();
       unsubPriv();
       unsubFamily();
       unsubUnis();
@@ -508,6 +506,17 @@ export default function App() {
     [sourceTasks, activeTaskId]
   );
 
+  const usersById = useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    for (const u of allUsers) {
+      map.set(u.uid, u);
+    }
+    if (userProfile) {
+      map.set(userProfile.uid, userProfile);
+    }
+    return map;
+  }, [allUsers, userProfile]);
+
   // University feed isolation: only show university tasks matching verified user's universityId (or admin)
   const visibleFeedTasks = useMemo(() => {
     return sourceTasks.filter((task) => {
@@ -527,28 +536,46 @@ export default function App() {
     });
   }, [sourceTasks, firebaseUser, userProfile]);
 
+  const activeBrowseTasks = useMemo(
+    () => visibleFeedTasks.filter((task) => isTaskAvailableForOffers(task)),
+    [visibleFeedTasks]
+  );
+
+  const availableTasksForOthers = useMemo(
+    () =>
+      activeBrowseTasks.filter(
+        (task) =>
+          task.requesterUid !== userProfile?.uid &&
+          (!firebaseUser || !task.requesterUid.startsWith('demo_'))
+      ),
+    [activeBrowseTasks, userProfile?.uid, firebaseUser]
+  );
+
   const filteredExploreTasks = useMemo(() => {
-    return visibleFeedTasks.filter((task) => {
+    return activeBrowseTasks.filter((task) => {
       if (exploreCat !== 'all' && task.category !== exploreCat) return false;
       if (exploreUrgency !== 'all' && task.urgency !== exploreUrgency) return false;
       if (
         exploreSearch.trim() &&
         !task.title.toLowerCase().includes(exploreSearch.toLowerCase()) &&
+        !task.description.toLowerCase().includes(exploreSearch.toLowerCase()) &&
         !task.pickupArea.toLowerCase().includes(exploreSearch.toLowerCase()) &&
         !task.dropoffArea.toLowerCase().includes(exploreSearch.toLowerCase())
       ) {
         return false;
       }
-      const dist = calculateHaversineKm(
-        selectedAreaCoords.lat,
-        selectedAreaCoords.lng,
-        task.pickupLat,
-        task.pickupLng
-      );
-      if (dist > 0 && dist > exploreRadiusKm) return false;
+      if (exploreRadiusKm < 50) {
+        const dist = calculateHaversineKm(
+          selectedAreaCoords.lat,
+          selectedAreaCoords.lng,
+          task.pickupLat,
+          task.pickupLng
+        );
+        if (dist > 0 && dist > exploreRadiusKm) return false;
+      }
       return true;
     });
-  }, [visibleFeedTasks, exploreCat, exploreUrgency, exploreSearch, selectedAreaCoords, exploreRadiusKm]);
+  }, [activeBrowseTasks, exploreCat, exploreUrgency, exploreSearch, selectedAreaCoords, exploreRadiusKm]);
 
   const myPostedTasks = useMemo(
     () => tasks.filter((t) => t.requesterUid === userProfile?.uid),
@@ -604,9 +631,8 @@ export default function App() {
   const unreadNotifCount = notifications.filter((n) => !n.read).length;
 
   const canOfferOnTask = (task: TaskItem) =>
-    !task.selectedHelperUid &&
     task.requesterUid !== userProfile?.uid &&
-    ['open', 'offers_received', 'negotiating'].includes(task.status);
+    isTaskAvailableForOffers(task);
 
   const openSendOfferModal = (task: TaskItem) => {
     if (!firebaseUser) {
@@ -646,6 +672,7 @@ export default function App() {
   const displayHelpers = firebaseUser && helpers.length > 0 ? helpers : PREVIEW_HELPERS;
   const inspectedUser =
     inspectedUserDoc ||
+    (inspectedUserUid ? usersById.get(inspectedUserUid) : undefined) ||
     displayHelpers.find((u) => u.uid === inspectedUserUid) ||
     (userProfile?.uid === inspectedUserUid ? userProfile : null);
 
@@ -1001,7 +1028,7 @@ export default function App() {
                   <LahoreMap
                     selectedAreaName={selectedArea}
                     workingRadiusKm={userProfile?.workingRadiusKm || 8}
-                    tasks={visibleFeedTasks}
+                    tasks={activeBrowseTasks}
                     universities={universities}
                     onSelectArea={(a) => setSelectedArea(a.name)}
                     onSelectTask={(task) => setActiveTaskId(task.id)}
@@ -1014,9 +1041,9 @@ export default function App() {
                     <div className="p-6 bg-white border border-slate-200 rounded-2xl text-sm text-slate-500">
                       Loading Lahore tasks...
                     </div>
-                  ) : visibleFeedTasks.length === 0 ? (
+                  ) : activeBrowseTasks.length === 0 ? (
                     <div className="p-6 bg-white border border-slate-200 rounded-2xl space-y-3 text-sm text-slate-600">
-                      <p>No live tasks posted yet. Be the first to post an errand in Lahore.</p>
+                      <p>No active open tasks posted yet. Be the first to post an errand in Lahore.</p>
                       <button
                         type="button"
                         onClick={() => openPostTask('citywide')}
@@ -1027,13 +1054,15 @@ export default function App() {
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {visibleFeedTasks.slice(0, 3).map((task) => (
+                      {activeBrowseTasks.slice(0, 3).map((task) => (
                         <TaskCard
                           key={task.id}
                           task={task}
                           onOpen={(tk) => setActiveTaskId(tk.id)}
                           canSendOffer={canOfferOnTask(task)}
                           existingOffer={myOfferByTaskId.get(task.id)}
+                          requesterProfile={usersById.get(task.requesterUid)}
+                          onOpenRequesterProfile={(uid) => setInspectedUserUid(uid)}
                           onSendOffer={openSendOfferModal}
                           distanceFromUserKm={calculateHaversineKm(
                             selectedAreaCoords.lat,
@@ -1147,13 +1176,13 @@ export default function App() {
               <LahoreMap
                 selectedAreaName={selectedArea}
                 workingRadiusKm={exploreRadiusKm}
-                tasks={visibleFeedTasks.filter((tk) => tk.category === 'citywide')}
+                tasks={activeBrowseTasks.filter((tk) => tk.category === 'citywide')}
                 onSelectArea={(a) => setSelectedArea(a.name)}
                 onSelectTask={(tk) => setActiveTaskId(tk.id)}
               />
 
               <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {visibleFeedTasks
+                {activeBrowseTasks
                   .filter((tk) => tk.category === 'citywide')
                   .map((task) => (
                     <TaskCard
@@ -1162,6 +1191,8 @@ export default function App() {
                       onOpen={(tk) => setActiveTaskId(tk.id)}
                       canSendOffer={canOfferOnTask(task)}
                       existingOffer={myOfferByTaskId.get(task.id)}
+                      requesterProfile={usersById.get(task.requesterUid)}
+                      onOpenRequesterProfile={(uid) => setInspectedUserUid(uid)}
                       onSendOffer={openSendOfferModal}
                       distanceFromUserKm={calculateHaversineKm(
                         selectedAreaCoords.lat,
@@ -1219,11 +1250,11 @@ export default function App() {
                   <LahoreMap
                     universities={universities}
                     focusedUniversity={userUniversity}
-                    tasks={visibleFeedTasks.filter((tk) => tk.category === 'university')}
+                    tasks={activeBrowseTasks.filter((tk) => tk.category === 'university')}
                     onSelectTask={(tk) => setActiveTaskId(tk.id)}
                   />
                   <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {visibleFeedTasks
+                    {activeBrowseTasks
                       .filter((tk) => tk.category === 'university')
                       .map((task) => (
                         <TaskCard
@@ -1232,6 +1263,8 @@ export default function App() {
                           onOpen={(tk) => setActiveTaskId(tk.id)}
                           canSendOffer={canOfferOnTask(task)}
                           existingOffer={myOfferByTaskId.get(task.id)}
+                          requesterProfile={usersById.get(task.requesterUid)}
+                          onOpenRequesterProfile={(uid) => setInspectedUserUid(uid)}
                           onSendOffer={openSendOfferModal}
                         />
                       ))}
@@ -1279,7 +1312,7 @@ export default function App() {
               </div>
 
               <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {visibleFeedTasks
+                {activeBrowseTasks
                   .filter((tk) => tk.category === 'overseas')
                   .map((task) => (
                     <TaskCard
@@ -1288,6 +1321,8 @@ export default function App() {
                       onOpen={(tk) => setActiveTaskId(tk.id)}
                       canSendOffer={canOfferOnTask(task)}
                       existingOffer={myOfferByTaskId.get(task.id)}
+                      requesterProfile={usersById.get(task.requesterUid)}
+                      onOpenRequesterProfile={(uid) => setInspectedUserUid(uid)}
                       onSendOffer={openSendOfferModal}
                     />
                   ))}
@@ -1352,11 +1387,13 @@ export default function App() {
                     <option value="flexible">Flexible</option>
                   </select>
                   <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2 text-xs text-slate-700">
-                    <span>Within {exploreRadiusKm} km</span>
+                    <span>
+                      {exploreRadiusKm >= 50 ? 'All Lahore' : `Within ${exploreRadiusKm} km`}
+                    </span>
                     <input
                       type="range"
                       min={2}
-                      max={35}
+                      max={50}
                       value={exploreRadiusKm}
                       onChange={(e) => setExploreRadiusKm(Number(e.target.value))}
                       className="accent-[#0B5D4B]"
@@ -1367,14 +1404,14 @@ export default function App() {
 
               {filteredExploreTasks.length === 0 ? (
                 <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3 text-sm text-slate-500">
-                  <p>No tasks match your current filters around {selectedArea}.</p>
+                  <p>No active tasks match your current filters around {selectedArea}.</p>
                   <button
                     type="button"
                     onClick={() => {
                       setExploreCat('all');
                       setExploreSearch('');
                       setExploreUrgency('all');
-                      setExploreRadiusKm(35);
+                      setExploreRadiusKm(50);
                     }}
                     className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold"
                   >
@@ -1390,6 +1427,8 @@ export default function App() {
                       onOpen={(tk) => setActiveTaskId(tk.id)}
                       canSendOffer={canOfferOnTask(task)}
                       existingOffer={myOfferByTaskId.get(task.id)}
+                      requesterProfile={usersById.get(task.requesterUid)}
+                      onOpenRequesterProfile={(uid) => setInspectedUserUid(uid)}
                       onSendOffer={openSendOfferModal}
                       distanceFromUserKm={calculateHaversineKm(
                         selectedAreaCoords.lat,
@@ -1404,15 +1443,19 @@ export default function App() {
             </div>
           )}
 
-          {/* Offers Hub: Received Offers, My Offers, My Posted Tasks */}
+          {/* Offers Hub: Available Tasks, Received Offers, My Offers, My Posted Tasks */}
           {screen === 'offers' && (
             <OffersHub
               userProfile={userProfile}
               tasks={tasks}
+              availableTasks={availableTasksForOthers}
+              usersById={usersById}
               receivedOffers={receivedOffers}
               myOffers={myOffers}
+              myOfferByTaskId={myOfferByTaskId}
               onRequireSignIn={() => setScreen('auth')}
               onOpenTask={(id) => setActiveTaskId(id)}
+              onSendOffer={openSendOfferModal}
               onOpenUserProfile={(uid) => setInspectedUserUid(uid)}
               onBrowseTasks={() => setScreen('explore')}
               onPostTask={() => openPostTask('citywide')}
@@ -1488,6 +1531,8 @@ export default function App() {
                             ? receivedOfferCountByTaskId.get(task.id) || 0
                             : undefined
                         }
+                        requesterProfile={usersById.get(task.requesterUid)}
+                        onOpenRequesterProfile={(uid) => setInspectedUserUid(uid)}
                         onOpen={(tk) => setActiveTaskId(tk.id)}
                       />
                     ))}
@@ -1499,6 +1544,204 @@ export default function App() {
                         ? 'You have not posted any tasks yet.'
                         : 'You have not been selected for a task yet. Browse Explore to place offers.'}
                     </div>
+                  )}
+
+                  {myTasksTab === 'posted' && myPostedTasks.length > 0 && (
+                    <section className="space-y-4 pt-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-lg font-bold text-slate-900">
+                            Received Offers on Your Posted Tasks ({receivedOffers.length})
+                          </h2>
+                          <p className="text-xs text-slate-500">
+                            Review helper bids, inspect profiles, and accept or reject offers directly.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setScreen('offers')}
+                          className="text-xs font-semibold text-[#0B5D4B] hover:underline"
+                        >
+                          Compare All in Offers Hub →
+                        </button>
+                      </div>
+
+                      {myTasksOfferMsg && (
+                        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                          {myTasksOfferMsg}
+                        </div>
+                      )}
+
+                      {receivedOffers.length === 0 ? (
+                        <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-xs text-slate-500">
+                          No offers received on your posted tasks yet. Helpers can now see your active tasks in Offers & Explore and send bids in real time.
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {receivedOffers.map((offer) => {
+                            const parentTask = tasks.find((tk) => tk.id === offer.taskId);
+                            const canAct =
+                              Boolean(parentTask) &&
+                              !parentTask?.selectedHelperUid &&
+                              (offer.status === 'pending' || offer.status === 'countered');
+                            const helperProfile = usersById.get(offer.helperUid);
+
+                            return (
+                              <div
+                                key={offer.id}
+                                className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 text-xs">
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveTaskId(offer.taskId)}
+                                    className="font-semibold text-[#0B5D4B] hover:underline text-left"
+                                  >
+                                    Task: {parentTask?.title || offer.taskTitle || 'Posted Task'}
+                                  </button>
+                                  <span className="capitalize font-semibold text-slate-700">
+                                    Offer: {offer.status}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-start justify-between gap-4">
+                                  <div className="flex items-start gap-3 min-w-0">
+                                    {(offer.helperPhotoURL || helperProfile?.photoURL) ? (
+                                      <img
+                                        src={offer.helperPhotoURL || helperProfile?.photoURL}
+                                        alt={offer.helperName}
+                                        referrerPolicy="no-referrer"
+                                        className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                                      />
+                                    ) : (
+                                      <div className="w-10 h-10 rounded-full bg-emerald-50 border border-emerald-200 text-[#0B5D4B] flex items-center justify-center font-bold text-xs shrink-0">
+                                        {offer.helperName.slice(0, 1).toUpperCase()}
+                                      </div>
+                                    )}
+                                    <div className="space-y-1 min-w-0">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => setInspectedUserUid(offer.helperUid)}
+                                          className="text-sm font-bold text-slate-900 hover:text-[#0B5D4B] underline"
+                                        >
+                                          {offer.helperName}
+                                        </button>
+                                        {offer.helperVerified && (
+                                          <ShieldCheck className="w-3.5 h-3.5 text-[#0B5D4B]" />
+                                        )}
+                                        <span className="inline-flex items-center gap-0.5 text-xs text-amber-700 font-semibold tabular-nums">
+                                          <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                                          {(offer.helperRating ?? 5).toFixed(1)}
+                                        </span>
+                                      </div>
+                                      {offer.message && (
+                                        <p className="text-xs text-slate-700">&ldquo;{offer.message}&rdquo;</p>
+                                      )}
+                                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                                        {offer.expectedCompletionTime && (
+                                          <span className="inline-flex items-center gap-1">
+                                            <Clock className="w-3 h-3" />
+                                            {offer.expectedCompletionTime}
+                                          </span>
+                                        )}
+                                        <span>Submitted {formatRelativeTime(offer.createdAt)}</span>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="text-right shrink-0">
+                                    <div className="text-base font-bold text-slate-900 font-mono-tabular">
+                                      {formatPkr(offer.counterAmountPkr || offer.amountPkr)}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {canAct && parentTask && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={myTasksOfferBusyId === offer.id}
+                                          onClick={async () => {
+                                            setMyTasksOfferBusyId(offer.id);
+                                            setMyTasksOfferMsg(null);
+                                            try {
+                                              await acceptOfferAndLockTask({
+                                                task: parentTask,
+                                                offer,
+                                                allOffers: receivedOffers.filter((o) => o.taskId === parentTask.id),
+                                              });
+                                              setMyTasksOfferMsg(
+                                                `Accepted ${offer.helperName}'s offer for "${parentTask.title}".`
+                                              );
+                                            } catch (err) {
+                                              setMyTasksOfferMsg(
+                                                err instanceof Error ? err.message : 'Unable to accept offer.'
+                                              );
+                                            } finally {
+                                              setMyTasksOfferBusyId(null);
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0B5D4B] text-white text-xs font-semibold hover:bg-[#094A3B] disabled:opacity-60"
+                                        >
+                                          <CheckCircle2 className="w-3.5 h-3.5" />
+                                          Accept Offer
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={myTasksOfferBusyId === offer.id}
+                                          onClick={async () => {
+                                            setMyTasksOfferBusyId(offer.id);
+                                            setMyTasksOfferMsg(null);
+                                            try {
+                                              await rejectTaskOffer({
+                                                taskTitle: parentTask.title,
+                                                offer,
+                                              });
+                                              setMyTasksOfferMsg(
+                                                `Rejected ${offer.helperName}'s offer.`
+                                              );
+                                            } catch (err) {
+                                              setMyTasksOfferMsg(
+                                                err instanceof Error ? err.message : 'Unable to reject offer.'
+                                              );
+                                            } finally {
+                                              setMyTasksOfferBusyId(null);
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50 disabled:opacity-60"
+                                        >
+                                          <XCircle className="w-3.5 h-3.5" />
+                                          Reject
+                                        </button>
+                                      </>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setInspectedUserUid(offer.helperUid)}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-medium hover:bg-slate-50"
+                                    >
+                                      <UserIcon className="w-3.5 h-3.5" />
+                                      View Profile
+                                    </button>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveTaskId(offer.taskId)}
+                                    className="text-xs font-semibold text-[#0B5D4B] hover:underline"
+                                  >
+                                    Open Task & Chat →
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
                   )}
                 </>
               )}

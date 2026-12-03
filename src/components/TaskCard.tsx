@@ -1,8 +1,8 @@
 import React from 'react';
-import { ArrowRight, Calendar, CheckCircle2, Clock, MapPin, Send, Shield } from 'lucide-react';
+import { ArrowRight, Calendar, CheckCircle2, Clock, MapPin, Send, Shield, User as UserIcon } from 'lucide-react';
 import { formatPkr } from '../constants/lahoreData';
-import { formatRelativeTime } from '../services/firestoreService';
-import { TaskItem, TaskOffer } from '../types';
+import { formatRelativeTime, timestampToMs } from '../services/firestoreService';
+import { TaskItem, TaskOffer, UserProfile } from '../types';
 
 interface TaskCardProps {
   task: TaskItem;
@@ -11,6 +11,8 @@ interface TaskCardProps {
   canSendOffer?: boolean;
   existingOffer?: TaskOffer;
   offerCount?: number;
+  requesterProfile?: UserProfile;
+  onOpenRequesterProfile?: (uid: string) => void;
   onSendOffer?: (task: TaskItem) => void;
 }
 
@@ -44,6 +46,15 @@ const CATEGORY_LABEL: Record<TaskItem['category'], string> = {
   overseas: 'Overseas Family Care',
 };
 
+function formatPostedDate(val: unknown): string {
+  const ms = timestampToMs(val);
+  if (!ms) return 'Just now';
+  return `${formatRelativeTime(val)} (${new Date(ms).toLocaleDateString('en-PK', {
+    month: 'short',
+    day: 'numeric',
+  })})`;
+}
+
 export const TaskCard: React.FC<TaskCardProps> = ({
   task,
   onOpen,
@@ -51,6 +62,8 @@ export const TaskCard: React.FC<TaskCardProps> = ({
   canSendOffer,
   existingOffer,
   offerCount,
+  requesterProfile,
+  onOpenRequesterProfile,
   onSendOffer,
 }) => {
   const displayPrice = task.agreedAmountPkr || task.proposedAmountPkr;
@@ -63,6 +76,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({
 
   const isAssigned = Boolean(task.selectedHelperUid);
   const existingBadge = existingOffer ? OFFER_STATUS_BADGE[existingOffer.status] : null;
+  const requesterName = requesterProfile?.displayName || task.requesterName;
 
   return (
     <div
@@ -130,6 +144,40 @@ export const TaskCard: React.FC<TaskCardProps> = ({
           )}
         </div>
 
+        {/* Requester Profile & Posted Date Row */}
+        <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenRequesterProfile?.(task.requesterUid);
+            }}
+            className="inline-flex items-center gap-1.5 text-slate-700 hover:text-[#0B5D4B] font-medium truncate"
+          >
+            {requesterProfile?.photoURL ? (
+              <img
+                src={requesterProfile.photoURL}
+                alt={requesterName}
+                referrerPolicy="no-referrer"
+                className="w-5 h-5 rounded-full object-cover border border-slate-200 shrink-0"
+              />
+            ) : (
+              <UserIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            )}
+            <span className="truncate">{requesterName}</span>
+            {typeof requesterProfile?.ratingAvg === 'number' && (
+              <span className="text-amber-700 font-semibold tabular-nums shrink-0">
+                ★ {requesterProfile.ratingAvg.toFixed(1)}
+              </span>
+            )}
+          </button>
+
+          <span className="inline-flex items-center gap-1 shrink-0">
+            <Clock className="w-3.5 h-3.5" />
+            {formatPostedDate(task.createdAt)}
+          </span>
+        </div>
+
         <div className="flex items-center justify-between gap-3">
           <div>
             <div className="text-base font-bold text-slate-900 font-mono-tabular">
@@ -152,10 +200,6 @@ export const TaskCard: React.FC<TaskCardProps> = ({
                 Verified
               </span>
             )}
-            <span className="inline-flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5" />
-              {formatRelativeTime(task.createdAt)}
-            </span>
             <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#0B5D4B] group-hover:translate-x-0.5 transition-all" />
           </div>
         </div>

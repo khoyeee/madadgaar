@@ -6,7 +6,7 @@ import {
   SUBCATEGORIES_BY_CATEGORY,
   calculateHaversineKm,
 } from '../constants/lahoreData';
-import { createTaskWithPrivateDetails } from '../services/firestoreService';
+import { createTaskWithPrivateDetails, todayLocalYmd } from '../services/firestoreService';
 import { BLUEPRINT_LIMITS, FamilyProfile, TaskCategory, University, UserProfile } from '../types';
 
 interface CreateTaskModalProps {
@@ -39,7 +39,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
   const [pricingMode, setPricingMode] = useState<'fixed' | 'open_to_offers'>('fixed');
   const [proposedAmountPkr, setProposedAmountPkr] = useState(500);
   const [urgency, setUrgency] = useState<'flexible' | 'today' | 'urgent'>('today');
-  const [scheduledDate, setScheduledDate] = useState('2026-12-01');
+  const [scheduledDate, setScheduledDate] = useState(() => todayLocalYmd());
   const [scheduledTime, setScheduledTime] = useState('17:00');
   const [estimatedDurationMin, setEstimatedDurationMin] = useState(45);
   const [pickupArea, setPickupArea] = useState(LAHORE_AREAS[3].name); // Walton Road
@@ -68,6 +68,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
   useEffect(() => {
     setCategory(initialCategory);
     setSubCategory(SUBCATEGORIES_BY_CATEGORY[initialCategory][0]);
+    setScheduledDate((prev) => (!prev || prev < todayLocalYmd() ? todayLocalYmd() : prev));
     if (initialCategory === 'university') {
       setProposedAmountPkr(150);
       setEstimatedDurationMin(20);
@@ -129,8 +130,9 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
     if (
       category === 'university' &&
       userProfile.role !== 'admin' &&
-      userProfile.verificationLevel !== 'student_verified' &&
-      userProfile.verificationLevel !== 'cnic_verified'
+      (!userProfile.universityId ||
+        (userProfile.verificationLevel !== 'student_verified' &&
+          userProfile.verificationLevel !== 'cnic_verified'))
     ) {
       onRequireUniversityVerification();
       return;

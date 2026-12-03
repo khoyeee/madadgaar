@@ -356,6 +356,88 @@ export interface CreateTaskPayload {
   publishAsDraft?: boolean;
 }
 
+export function todayLocalYmd(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function isTaskAvailableForOffers(task: TaskItem): boolean {
+  if (task.selectedHelperUid) return false;
+  if (!['open', 'offers_received', 'negotiating'].includes(task.status)) return false;
+  if (task.scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(task.scheduledDate)) {
+    if (task.scheduledDate < todayLocalYmd()) return false;
+  }
+  return true;
+}
+
+export function subscribeVisibleTasks(
+  uid: string,
+  onUpdate: (tasks: TaskItem[]) => void
+): () => void {
+  let categoryTasks: TaskItem[] = [];
+  let ownTasks: TaskItem[] = [];
+  let helperTasks: TaskItem[] = [];
+
+  const emitMerged = () => {
+    const map = new Map<string, TaskItem>();
+    for (const t of [...categoryTasks, ...ownTasks, ...helperTasks]) {
+      map.set(t.id, t);
+    }
+    const merged = Array.from(map.values()).sort(
+      (a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt)
+    );
+    onUpdate(merged);
+  };
+
+  const unsubCat = onSnapshot(
+    query(collection(db, 'tasks'), where('category', 'in', ['citywide', 'overseas', 'university'])),
+    (snap) => {
+      categoryTasks = snap.docs.map((d) => d.data() as TaskItem);
+      emitMerged();
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'tasks (categories)')
+  );
+
+  const unsubOwn = onSnapshot(
+    query(collection(db, 'tasks'), where('requesterUid', '==', uid)),
+    (snap) => {
+      ownTasks = snap.docs.map((d) => d.data() as TaskItem);
+      emitMerged();
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'tasks (mine)')
+  );
+
+  const unsubAssigned = onSnapshot(
+    query(collection(db, 'tasks'), where('selectedHelperUid', '==', uid)),
+    (snap) => {
+      helperTasks = snap.docs.map((d) => d.data() as TaskItem);
+      emitMerged();
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'tasks (assigned)')
+  );
+
+  return () => {
+    unsubCat();
+    unsubOwn();
+    unsubAssigned();
+  };
+}
+
+export function subscribeAllPublicUsers(
+  onUpdate: (users: UserProfile[]) => void
+): () => void {
+  return onSnapshot(
+    query(collection(db, 'users'), where('role', 'in', ['user', 'admin'])),
+    (snap) => {
+      onUpdate(snap.docs.map((d) => d.data() as UserProfile));
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'users (public)')
+  );
+}
+
 export async function createTaskWithPrivateDetails(payload: CreateTaskPayload): Promise<string> {
   const taskId = makeId('tsk');
   const taskPath = `tasks/${taskId}`;
@@ -366,11 +448,19 @@ export async function createTaskWithPrivateDetails(payload: CreateTaskPayload): 
     payload.dropoffLat,
     payload.dropoffLng
   );
+  const rawRequester = (payload.requesterName || '').trim();
+  const safeRequesterName = (
+    rawRequester.length >= 2 ? rawRequester : 'Madadgaaar Member'
+  ).slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX);
+  const safeDuration =
+    typeof payload.estimatedDurationMin === 'number' && !Number.isNaN(payload.estimatedDurationMin)
+      ? Math.max(5, Math.min(1440, Math.round(payload.estimatedDurationMin)))
+      : undefined;
 
   const taskDoc: TaskItem = stripUndefined<TaskItem>({
     id: taskId,
     requesterUid: payload.requesterUid,
-    requesterName: payload.requesterName.trim().slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX),
+    requesterName: safeRequesterName,
     requesterVerified: payload.requesterVerified,
     category: payload.category,
     subCategory: payload.subCategory.trim().slice(0, 60),
@@ -380,9 +470,9 @@ export async function createTaskWithPrivateDetails(payload: CreateTaskPayload): 
     pricingMode: payload.pricingMode,
     proposedAmountPkr: Math.max(0, Math.min(BLUEPRINT_LIMITS.MAX_AMOUNT_PKR, Math.round(payload.proposedAmountPkr))),
     urgency: payload.urgency,
-    scheduledDate: payload.scheduledDate?.slice(0, 24),
-    scheduledTime: payload.scheduledTime?.slice(0, 24),
-    estimatedDurationMin: payload.estimatedDurationMin,
+    scheduledDate: payload.scheduledDate?.trim() ? payload.scheduledDate.trim().slice(0, 24) : undefined,
+    scheduledTime: payload.scheduledTime?.trim() ? payload.scheduledTime.trim().slice(0, 24) : undefined,
+    estimatedDurationMin: safeDuration,
     pickupArea: payload.pickupArea.trim().slice(0, 100),
     pickupLat: payload.pickupLat,
     pickupLng: payload.pickupLng,
@@ -390,11 +480,13 @@ export async function createTaskWithPrivateDetails(payload: CreateTaskPayload): 
     dropoffLat: payload.dropoffLat,
     dropoffLng: payload.dropoffLng,
     distanceKm: distKm,
-    universityId: payload.universityId?.slice(0, 64),
-    universityName: payload.universityName?.slice(0, 120),
-    department: payload.department?.slice(0, 120),
-    campusGate: payload.campusGate?.slice(0, 80),
-    specialInstructions: payload.specialInstructions?.trim().slice(0, BLUEPRINT_LIMITS.INSTRUCTIONS_MAX),
+    universityId: payload.universityId?.trim() ? payload.universityId.trim().slice(0, 64) : undefined,
+    universityName: payload.universityName?.trim() ? payload.universityName.trim().slice(0, 120) : undefined,
+    department: payload.department?.trim() ? payload.department.trim().slice(0, 120) : undefined,
+    campusGate: payload.campusGate?.trim() ? payload.campusGate.trim().slice(0, 80) : undefined,
+    specialInstructions: payload.specialInstructions?.trim()
+      ? payload.specialInstructions.trim().slice(0, BLUEPRINT_LIMITS.INSTRUCTIONS_MAX)
+      : undefined,
     paymentStatus: 'unpaid',
     medicalDisclaimerAck: payload.category === 'overseas' ? Boolean(payload.medicalDisclaimerAck) : undefined,
     createdAt: serverTimestamp(),
@@ -404,20 +496,30 @@ export async function createTaskWithPrivateDetails(payload: CreateTaskPayload): 
   try {
     await setDoc(doc(db, 'tasks', taskId), taskDoc);
     if (
-      payload.exactPickupAddress ||
-      payload.exactDropoffAddress ||
-      payload.emergencyContactName ||
-      payload.emergencyContactPhone ||
-      payload.familyMemberName
+      payload.exactPickupAddress?.trim() ||
+      payload.exactDropoffAddress?.trim() ||
+      payload.emergencyContactName?.trim() ||
+      payload.emergencyContactPhone?.trim() ||
+      payload.familyMemberName?.trim()
     ) {
       const privDoc: TaskPrivateDetails = stripUndefined({
         taskId,
         requesterUid: payload.requesterUid,
-        exactPickupAddress: payload.exactPickupAddress?.trim().slice(0, 240),
-        exactDropoffAddress: payload.exactDropoffAddress?.trim().slice(0, 240),
-        familyMemberName: payload.familyMemberName?.trim().slice(0, 80),
-        emergencyContactName: payload.emergencyContactName?.trim().slice(0, 80),
-        emergencyContactPhone: payload.emergencyContactPhone?.trim().slice(0, 32),
+        exactPickupAddress: payload.exactPickupAddress?.trim()
+          ? payload.exactPickupAddress.trim().slice(0, 240)
+          : undefined,
+        exactDropoffAddress: payload.exactDropoffAddress?.trim()
+          ? payload.exactDropoffAddress.trim().slice(0, 240)
+          : undefined,
+        familyMemberName: payload.familyMemberName?.trim()
+          ? payload.familyMemberName.trim().slice(0, 80)
+          : undefined,
+        emergencyContactName: payload.emergencyContactName?.trim()
+          ? payload.emergencyContactName.trim().slice(0, 80)
+          : undefined,
+        emergencyContactPhone: payload.emergencyContactPhone?.trim()
+          ? payload.emergencyContactPhone.trim().slice(0, 32)
+          : undefined,
         updatedAt: serverTimestamp(),
       });
       await setDoc(doc(db, 'tasks', taskId, 'private', 'details'), privDoc);

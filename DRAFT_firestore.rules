@@ -379,7 +379,7 @@ service cloud.firestore {
         isBootstrappedAdmin() ||
         resource.data.helperAvailable == true ||
         resource.data.uid == request.auth.uid ||
-        resource.data.role == 'user'
+        resource.data.role in ['user', 'admin']
       );
       allow create: if isValidId(userId) &&
         isVerifiedEmail() &&
@@ -521,8 +521,7 @@ service cloud.firestore {
         isBootstrappedAdmin() ||
         resource.data.requesterUid == request.auth.uid ||
         resource.data.selectedHelperUid == request.auth.uid ||
-        resource.data.category in ['citywide', 'overseas'] ||
-        (resource.data.category == 'university' && resource.data.universityId is string)
+        resource.data.category in ['citywide', 'overseas', 'university']
       );
 
       allow create: if isValidId(taskId) &&
