@@ -17,6 +17,7 @@ import {
   Plus,
   ShieldCheck,
   Star,
+  Tag,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -24,7 +25,9 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { CreateTaskModal } from './components/CreateTaskModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LahoreMap } from './components/LahoreMap';
+import { OffersHub } from './components/OffersHub';
 import { ProfileAndVerification } from './components/ProfileAndVerification';
+import { SendOfferModal } from './components/SendOfferModal';
 import { SplashAndOnboarding } from './components/SplashAndOnboarding';
 import { TaskCard } from './components/TaskCard';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
@@ -50,6 +53,8 @@ import {
   ensureUserDocuments,
   formatRelativeTime,
   markNotificationRead,
+  subscribeMyOffers,
+  subscribeReceivedOffers,
   timestampToMs,
 } from './services/firestoreService';
 import {
@@ -61,6 +66,7 @@ import {
   ReviewItem,
   TaskCategory,
   TaskItem,
+  TaskOffer,
   University,
   UserPrivateInfo,
   UserProfile,
@@ -207,13 +213,18 @@ export default function App() {
   const [familyProfiles, setFamilyProfiles] = useState<FamilyProfile[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
+  const [receivedOffers, setReceivedOffers] = useState<TaskOffer[]>([]);
+  const [myOffers, setMyOffers] = useState<TaskOffer[]>([]);
 
   // UI Overlays & Filters
   const [createOpen, setCreateOpen] = useState(false);
   const [createCategory, setCreateCategory] = useState<TaskCategory>('citywide');
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [sendOfferTask, setSendOfferTask] = useState<TaskItem | null>(null);
+  const [dismissedUnseenOfferId, setDismissedUnseenOfferId] = useState<string | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const [inspectedUserUid, setInspectedUserUid] = useState<string | null>(null);
+  const [inspectedUserDoc, setInspectedUserDoc] = useState<UserProfile | null>(null);
   const [inspectedReviews, setInspectedReviews] = useState<ReviewItem[]>([]);
 
   // Explore & MyTasks filters
@@ -267,6 +278,8 @@ export default function App() {
         setFamilyProfiles([]);
         setNotifications([]);
         setTransactions([]);
+        setReceivedOffers([]);
+        setMyOffers([]);
       }
     });
     return () => unsub();
@@ -394,20 +407,72 @@ export default function App() {
     };
   }, [authReady, firebaseUser?.uid, profileBootstrapped]);
 
-  // Inspected public user reviews
+  const myPostedTaskIdsKey = useMemo(() => {
+    if (!firebaseUser) return '';
+    return tasks
+      .filter((t) => t.requesterUid === firebaseUser.uid && !t.requesterUid.startsWith('demo_'))
+      .map((t) => t.id)
+      .join(',');
+  }, [tasks, firebaseUser?.uid]);
+
+  const helperCandidateTaskIdsKey = useMemo(() => {
+    if (!firebaseUser) return '';
+    return tasks
+      .filter(
+        (t) =>
+          t.requesterUid !== firebaseUser.uid &&
+          !t.requesterUid.startsWith('demo_') &&
+          t.status !== 'draft'
+      )
+      .map((t) => t.id)
+      .join(',');
+  }, [tasks, firebaseUser?.uid]);
+
+  // Real-time offers subscriptions (Received Offers & My Submitted Offers)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !profileBootstrapped) return;
+    const uid = firebaseUser.uid;
+    const postedIds = myPostedTaskIdsKey ? myPostedTaskIdsKey.split(',') : [];
+    const candidateIds = helperCandidateTaskIdsKey ? helperCandidateTaskIdsKey.split(',') : [];
+
+    const unsubReceivedOffers = subscribeReceivedOffers(postedIds, setReceivedOffers);
+    const unsubMyOffers = subscribeMyOffers(uid, candidateIds, setMyOffers);
+
+    return () => {
+      unsubReceivedOffers();
+      unsubMyOffers();
+    };
+  }, [authReady, firebaseUser?.uid, profileBootstrapped, myPostedTaskIdsKey, helperCandidateTaskIdsKey]);
+
+  // Inspected public user profile & reviews
   useEffect(() => {
     if (!inspectedUserUid || !firebaseUser) {
       setInspectedReviews([]);
+      setInspectedUserDoc(null);
       return;
     }
-    const unsub = onSnapshot(
+    const unsubUser = onSnapshot(
+      doc(db, 'users', inspectedUserUid),
+      (snap) => {
+        if (snap.exists()) {
+          setInspectedUserDoc(snap.data() as UserProfile);
+        }
+      },
+      () => {
+        setInspectedUserDoc(null);
+      }
+    );
+    const unsubReviews = onSnapshot(
       query(collection(db, 'reviews'), where('revieweeUid', '==', inspectedUserUid)),
       (snap) => {
         setInspectedReviews(snap.docs.map((d) => d.data() as ReviewItem));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'reviews')
     );
-    return () => unsub();
+    return () => {
+      unsubUser();
+      unsubReviews();
+    };
   }, [inspectedUserUid, firebaseUser]);
 
   const handleGoogleSignIn = async () => {
@@ -505,7 +570,51 @@ export default function App() {
     [tasks, userProfile?.uid]
   );
 
+  const myOfferByTaskId = useMemo(() => {
+    const map = new Map<string, TaskOffer>();
+    for (const offer of myOffers) {
+      if (offer.status === 'withdrawn') continue;
+      if (!map.has(offer.taskId)) {
+        map.set(offer.taskId, offer);
+      }
+    }
+    return map;
+  }, [myOffers]);
+
+  const receivedOfferCountByTaskId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const offer of receivedOffers) {
+      if (offer.status === 'withdrawn') continue;
+      map.set(offer.taskId, (map.get(offer.taskId) || 0) + 1);
+    }
+    return map;
+  }, [receivedOffers]);
+
+  const unseenOffers = useMemo(
+    () =>
+      receivedOffers.filter(
+        (o) => o.seenByOwner === false && (o.status === 'pending' || o.status === 'countered')
+      ),
+    [receivedOffers]
+  );
+
+  const unseenOffersCount = unseenOffers.length;
+  const latestUnseenOffer = unseenOffers[0] || null;
+
   const unreadNotifCount = notifications.filter((n) => !n.read).length;
+
+  const canOfferOnTask = (task: TaskItem) =>
+    !task.selectedHelperUid &&
+    task.requesterUid !== userProfile?.uid &&
+    ['open', 'offers_received', 'negotiating'].includes(task.status);
+
+  const openSendOfferModal = (task: TaskItem) => {
+    if (!firebaseUser) {
+      setScreen('auth');
+      return;
+    }
+    setSendOfferTask(task);
+  };
 
   const openPostTask = (cat: TaskCategory = 'citywide') => {
     if (!firebaseUser) {
@@ -536,6 +645,7 @@ export default function App() {
 
   const displayHelpers = firebaseUser && helpers.length > 0 ? helpers : PREVIEW_HELPERS;
   const inspectedUser =
+    inspectedUserDoc ||
     displayHelpers.find((u) => u.uid === inspectedUserUid) ||
     (userProfile?.uid === inspectedUserUid ? userProfile : null);
 
@@ -554,7 +664,7 @@ export default function App() {
           language === 'ur' ? 'font-urdu' : ''
         }`}
       >
-        {/* Top Bar Contract: Zone 1 (Brand) — Zone 2 (4-5 Nav Links) — Zone 3 (1 Primary CTA) */}
+        {/* Top Bar Contract: Zone 1 (Brand) — Zone 2 (Nav Links) — Zone 3 (Primary CTA) */}
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
             <button
@@ -570,24 +680,30 @@ export default function App() {
                 [
                   { id: 'home', label: t.navHome },
                   { id: 'explore', label: t.navExplore },
+                  { id: 'offers', label: t.navOffers, badge: unseenOffersCount },
                   { id: 'my_tasks', label: t.navMyTasks },
                   { id: 'messages', label: t.navMessages },
                   userProfile?.role === 'admin'
                     ? { id: 'admin', label: t.navAdmin }
                     : { id: 'profile', label: t.navProfile },
-                ] as { id: AppScreen; label: string }[]
+                ] as { id: AppScreen; label: string; badge?: number }[]
               ).map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setScreen(item.id)}
-                  className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                  className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors inline-flex items-center gap-1.5 ${
                     screen === item.id
                       ? 'border-[#0B5D4B] text-[#0B5D4B] font-semibold'
                       : 'border-transparent hover:text-slate-900'
                   }`}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold leading-none tabular-nums">
+                      {item.badge}
+                    </span>
+                  )}
                 </button>
               ))}
             </nav>
@@ -695,6 +811,42 @@ export default function App() {
               </button>
             </div>
           )}
+          {firebaseUser &&
+            latestUnseenOffer &&
+            screen !== 'offers' &&
+            dismissedUnseenOfferId !== latestUnseenOffer.id && (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Bell className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span className="truncate">
+                    <strong>
+                      {unseenOffersCount === 1
+                        ? `New offer from ${latestUnseenOffer.helperName}`
+                        : `${unseenOffersCount} new offers received`}
+                    </strong>{' '}
+                    — {formatPkr(latestUnseenOffer.counterAmountPkr || latestUnseenOffer.amountPkr)}
+                    {latestUnseenOffer.taskTitle ? ` for "${latestUnseenOffer.taskTitle}"` : ''}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setScreen('offers')}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#0B5D4B] text-white font-semibold hover:bg-[#094A3B]"
+                  >
+                    View Offers
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedUnseenOfferId(latestUnseenOffer.id)}
+                    aria-label="Dismiss offer notification"
+                    className="p-1.5 rounded-lg text-amber-800 hover:bg-amber-100"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           {screen === 'home' && (
             <>
               {/* Hero Split Banner */}
@@ -880,6 +1032,9 @@ export default function App() {
                           key={task.id}
                           task={task}
                           onOpen={(tk) => setActiveTaskId(tk.id)}
+                          canSendOffer={canOfferOnTask(task)}
+                          existingOffer={myOfferByTaskId.get(task.id)}
+                          onSendOffer={openSendOfferModal}
                           distanceFromUserKm={calculateHaversineKm(
                             selectedAreaCoords.lat,
                             selectedAreaCoords.lng,
@@ -1005,6 +1160,9 @@ export default function App() {
                       key={task.id}
                       task={task}
                       onOpen={(tk) => setActiveTaskId(tk.id)}
+                      canSendOffer={canOfferOnTask(task)}
+                      existingOffer={myOfferByTaskId.get(task.id)}
+                      onSendOffer={openSendOfferModal}
                       distanceFromUserKm={calculateHaversineKm(
                         selectedAreaCoords.lat,
                         selectedAreaCoords.lng,
@@ -1072,6 +1230,9 @@ export default function App() {
                           key={task.id}
                           task={task}
                           onOpen={(tk) => setActiveTaskId(tk.id)}
+                          canSendOffer={canOfferOnTask(task)}
+                          existingOffer={myOfferByTaskId.get(task.id)}
+                          onSendOffer={openSendOfferModal}
                         />
                       ))}
                   </div>
@@ -1125,6 +1286,9 @@ export default function App() {
                       key={task.id}
                       task={task}
                       onOpen={(tk) => setActiveTaskId(tk.id)}
+                      canSendOffer={canOfferOnTask(task)}
+                      existingOffer={myOfferByTaskId.get(task.id)}
+                      onSendOffer={openSendOfferModal}
                     />
                   ))}
               </div>
@@ -1136,20 +1300,36 @@ export default function App() {
             <div className="space-y-6">
               <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-4">
-                  <h1 className="text-xl font-bold text-slate-900">Explore Lahore Tasks</h1>
-                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
-                    {(['all', 'citywide', 'university', 'overseas'] as const).map((c) => (
+                  <div>
+                    <h1 className="text-xl font-bold text-slate-900">Explore Lahore Tasks</h1>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Browse open tasks from other members and send your offer directly.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {firebaseUser && (
                       <button
-                        key={c}
                         type="button"
-                        onClick={() => setExploreCat(c)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize ${
-                          exploreCat === c ? 'bg-white text-[#0B5D4B] shadow-sm' : 'text-slate-600'
-                        }`}
+                        onClick={() => setScreen('offers')}
+                        className="text-xs font-semibold text-[#0B5D4B] hover:underline"
                       >
-                        {c}
+                        My Offers ({myOffers.length}) →
                       </button>
-                    ))}
+                    )}
+                    <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                      {(['all', 'citywide', 'university', 'overseas'] as const).map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => setExploreCat(c)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize ${
+                            exploreCat === c ? 'bg-white text-[#0B5D4B] shadow-sm' : 'text-slate-600'
+                          }`}
+                        >
+                          {c}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
@@ -1208,6 +1388,9 @@ export default function App() {
                       key={task.id}
                       task={task}
                       onOpen={(tk) => setActiveTaskId(tk.id)}
+                      canSendOffer={canOfferOnTask(task)}
+                      existingOffer={myOfferByTaskId.get(task.id)}
+                      onSendOffer={openSendOfferModal}
                       distanceFromUserKm={calculateHaversineKm(
                         selectedAreaCoords.lat,
                         selectedAreaCoords.lng,
@@ -1219,6 +1402,21 @@ export default function App() {
                 </div>
               )}
             </div>
+          )}
+
+          {/* Offers Hub: Received Offers, My Offers, My Posted Tasks */}
+          {screen === 'offers' && (
+            <OffersHub
+              userProfile={userProfile}
+              tasks={tasks}
+              receivedOffers={receivedOffers}
+              myOffers={myOffers}
+              onRequireSignIn={() => setScreen('auth')}
+              onOpenTask={(id) => setActiveTaskId(id)}
+              onOpenUserProfile={(uid) => setInspectedUserUid(uid)}
+              onBrowseTasks={() => setScreen('explore')}
+              onPostTask={() => openPostTask('citywide')}
+            />
           )}
 
           {/* My Posted & Accepted Tasks */}
@@ -1237,7 +1435,7 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
                       <button
                         type="button"
@@ -1262,13 +1460,22 @@ export default function App() {
                         My Accepted Tasks ({myAcceptedTasks.length})
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setScreen('earnings')}
-                      className="text-xs font-semibold text-[#0B5D4B] hover:underline"
-                    >
-                      Earnings Dashboard
-                    </button>
+                    <div className="flex items-center gap-4">
+                      <button
+                        type="button"
+                        onClick={() => setScreen('offers')}
+                        className="text-xs font-semibold text-[#0B5D4B] hover:underline"
+                      >
+                        Offers Hub ({unseenOffersCount > 0 ? `${unseenOffersCount} new` : `${receivedOffers.length}`})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScreen('earnings')}
+                        className="text-xs font-semibold text-[#0B5D4B] hover:underline"
+                      >
+                        Earnings Dashboard
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1276,6 +1483,11 @@ export default function App() {
                       <TaskCard
                         key={task.id}
                         task={task}
+                        offerCount={
+                          myTasksTab === 'posted'
+                            ? receivedOfferCountByTaskId.get(task.id) || 0
+                            : undefined
+                        }
                         onOpen={(tk) => setActiveTaskId(tk.id)}
                       />
                     ))}
@@ -1389,15 +1601,21 @@ export default function App() {
         </footer>
 
         {/* Mobile Bottom Tab Bar (Fixed, compact <= 15% height budget) */}
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 h-14">
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-6 h-14">
           {(
             [
               { id: 'home', label: 'Home', icon: Home },
               { id: 'explore', label: 'Explore', icon: Compass },
+              { id: 'offers', label: 'Offers', icon: Tag, badge: unseenOffersCount },
               { id: 'my_tasks', label: 'My Tasks', icon: Briefcase },
               { id: 'messages', label: 'Messages', icon: MessageSquare },
               { id: 'profile', label: 'Profile', icon: UserIcon },
-            ] as { id: AppScreen; label: string; icon: React.ComponentType<{ className?: string }> }[]
+            ] as {
+              id: AppScreen;
+              label: string;
+              icon: React.ComponentType<{ className?: string }>;
+              badge?: number;
+            }[]
           ).map((item) => {
             const Icon = item.icon;
             const active = screen === item.id;
@@ -1406,11 +1624,18 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setScreen(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
                   active ? 'text-[#0B5D4B]' : 'text-slate-500'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <div className="relative">
+                  <Icon className="w-5 h-5" />
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <span className="absolute -top-1 -right-2 px-1 min-w-[14px] h-[14px] rounded-full bg-amber-500 text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                      {item.badge}
+                    </span>
+                  )}
+                </div>
                 <span>{item.label}</span>
               </button>
             );
@@ -1436,6 +1661,20 @@ export default function App() {
           onCreated={(id) => {
             setCreateOpen(false);
             setActiveTaskId(id);
+          }}
+        />
+
+        {/* Send Offer Modal */}
+        <SendOfferModal
+          task={sendOfferTask}
+          userProfile={userProfile}
+          onClose={() => setSendOfferTask(null)}
+          onRequireSignIn={() => {
+            setSendOfferTask(null);
+            setScreen('auth');
+          }}
+          onSubmitted={() => {
+            setSendOfferTask(null);
           }}
         />
 

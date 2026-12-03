@@ -19,6 +19,7 @@ import {
   Star,
   UserCheck,
   X,
+  XCircle,
 } from 'lucide-react';
 import { formatPkr } from '../constants/lahoreData';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -27,9 +28,11 @@ import {
   acceptOfferAndLockTask,
   authorizeSandboxPayment,
   counterOffer,
+  createNotification,
   formatRelativeTime,
   getTaskPrivateDetails,
   recordTaskCheckIn,
+  rejectTaskOffer,
   releaseSandboxPayment,
   sendChatMessage,
   submitSafetyReport,
@@ -67,7 +70,7 @@ const WORKFLOW_STEPS: { key: TaskItem['status']; label: string }[] = [
   { key: 'open', label: 'Open' },
   { key: 'offers_received', label: 'Offers' },
   { key: 'negotiating', label: 'Negotiating' },
-  { key: 'helper_selected', label: 'Selected' },
+  { key: 'helper_selected', label: 'Assigned' },
   { key: 'confirmed', label: 'Confirmed' },
   { key: 'in_progress', label: 'In Progress' },
   { key: 'completed', label: 'Completed' },
@@ -93,6 +96,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   // Form states
   const [offerAmount, setOfferAmount] = useState<number>(500);
   const [offerMsg, setOfferMsg] = useState('');
+  const [expectedCompletionTime, setExpectedCompletionTime] = useState('Within 1 hour');
   const [counterInputs, setCounterInputs] = useState<Record<string, number>>({});
   const [chatText, setChatText] = useState('');
   const [chatPartnerUid, setChatPartnerUid] = useState<string>('');
@@ -119,6 +123,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   useEffect(() => {
     if (!task) return;
     setOfferAmount(task.proposedAmountPkr);
+    setExpectedCompletionTime(task.urgency === 'urgent' ? 'Within 30 mins' : 'Within 1 hour');
     setActiveTab('details');
     setFeedback(null);
     setShowReportBox(false);
@@ -246,11 +251,58 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
         helper: userProfile,
         amountPkr: offerAmount,
         message: offerMsg,
+        expectedCompletionTime,
       });
       setOfferMsg('');
       setFeedback({ type: 'ok', text: 'Your offer was sent to the requester.' });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Offer failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRejectOffer = async (offer: TaskOffer) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await rejectTaskOffer({
+        taskTitle: task.title,
+        offer,
+      });
+      setFeedback({
+        type: 'ok',
+        text: `Rejected ${offer.helperName}'s offer. It remains in offer history.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Failed to reject offer.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRequesterMarkCompleted = async () => {
+    if (!userProfile || !isRequester) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await updateTaskFields(task.id, { status: 'completed' });
+      if (task.selectedHelperUid) {
+        await createNotification({
+          recipientUid: task.selectedHelperUid,
+          title: 'Task confirmed completed',
+          body: `${userProfile.displayName} confirmed completion of "${task.title}". You can now rate each other.`,
+          type: 'status',
+          taskId: task.id,
+        });
+      }
+      setFeedback({
+        type: 'ok',
+        text: 'Task marked as Completed. You can now leave a rating and review in the Reviews tab.',
+      });
+      setActiveTab('review');
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Failed to update status.' });
     } finally {
       setBusy(false);
     }
@@ -611,7 +663,29 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {isRequester &&
+                    ['helper_selected', 'confirmed', 'in_progress'].includes(task.status) && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleRequesterMarkCompleted()}
+                        className="px-3.5 py-1.5 rounded-lg bg-[#0B5D4B] text-white hover:bg-[#094A3B] font-semibold"
+                      >
+                        Confirm Task Completed
+                      </button>
+                    )}
+                  {isRequester &&
+                    ['completed', 'payment_released', 'closed'].includes(task.status) &&
+                    !alreadyReviewed && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('review')}
+                        className="px-3.5 py-1.5 rounded-lg bg-amber-600 text-white hover:bg-amber-700 font-semibold"
+                      >
+                        Rate Helper
+                      </button>
+                    )}
                   {isRequester &&
                     ['draft', 'open', 'offers_received', 'negotiating'].includes(task.status) && (
                       <button
@@ -679,86 +753,115 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
 
           {activeTab === 'offers' && (
             <div className="space-y-5">
-              {!isRequester && ['open', 'offers_received', 'negotiating'].includes(task.status) && (
-                <div className="p-5 rounded-2xl border border-slate-200 bg-[#F8FAF9] space-y-3">
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    {myOffer ? 'Update Your Offer' : 'Send an Offer'}
-                  </h3>
-                  <div className="grid sm:grid-cols-3 gap-3">
-                    <label className="block space-y-1">
-                      <span className="text-xs text-slate-600">Offer Amount (PKR)</span>
-                      <input
-                        type="number"
-                        min={50}
-                        max={500000}
-                        value={offerAmount}
-                        onChange={(e) => setOfferAmount(Number(e.target.value) || 0)}
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white font-mono-tabular"
-                      />
-                    </label>
-                    <label className="block sm:col-span-2 space-y-1">
-                      <span className="text-xs text-slate-600">Note to Requester</span>
-                      <input
-                        type="text"
-                        value={offerMsg}
-                        onChange={(e) => setOfferMsg(e.target.value)}
-                        placeholder="Availability, proximity in Lahore, or delivery timeline..."
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white"
-                      />
-                    </label>
+              {task.selectedHelperUid && (
+                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 flex items-center justify-between gap-3">
+                  <div>
+                    <span className="font-semibold">
+                      Task Assigned to {task.selectedHelperName || 'selected helper'}.
+                    </span>{' '}
+                    Further offers are automatically closed for this task.
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {!myOffer ? (
-                      <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('tracking')}
+                    className="font-semibold underline shrink-0"
+                  >
+                    View Progress
+                  </button>
+                </div>
+              )}
+
+              {!isRequester &&
+                !task.selectedHelperUid &&
+                ['open', 'offers_received', 'negotiating'].includes(task.status) && (
+                  <div className="p-5 rounded-2xl border border-slate-200 bg-[#F8FAF9] space-y-3">
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      {myOffer && (myOffer.status === 'pending' || myOffer.status === 'countered')
+                        ? 'Update Your Active Offer'
+                        : 'Send an Offer'}
+                    </h3>
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <label className="block space-y-1">
+                        <span className="text-xs text-slate-600">Proposed Price (PKR)</span>
+                        <input
+                          type="number"
+                          min={50}
+                          max={500000}
+                          value={offerAmount}
+                          onChange={(e) => setOfferAmount(Number(e.target.value) || 0)}
+                          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white font-mono-tabular"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs text-slate-600">Expected Completion Time</span>
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={expectedCompletionTime}
+                          onChange={(e) => setExpectedCompletionTime(e.target.value)}
+                          placeholder="e.g., Within 45 mins"
+                          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white"
+                        />
+                      </label>
+                      <label className="block sm:col-span-2 space-y-1">
+                        <span className="text-xs text-slate-600">Short Message to Requester</span>
+                        <input
+                          type="text"
+                          value={offerMsg}
+                          onChange={(e) => setOfferMsg(e.target.value)}
+                          placeholder="Availability, proximity in Lahore, or delivery timeline..."
+                          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!myOffer || myOffer.status === 'rejected' ? (
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => {
-                            setOfferAmount(task.proposedAmountPkr);
-                            void handleSendOffer();
-                          }}
+                          onClick={() => void handleSendOffer()}
                           className="px-4 py-2 rounded-xl bg-[#0B5D4B] text-white text-xs font-semibold hover:bg-[#094A3B]"
                         >
                           Submit Offer ({formatPkr(offerAmount)})
                         </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void updateOwnOffer({
-                              taskId: task.id,
-                              offerId: myOffer.id,
-                              amountPkr: offerAmount,
-                              message: offerMsg || myOffer.message,
-                              status: 'pending',
-                            })
-                          }
-                          className="px-4 py-2 rounded-xl bg-[#0B5D4B] text-white text-xs font-semibold"
-                        >
-                          Update Offer
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void updateOwnOffer({
-                              taskId: task.id,
-                              offerId: myOffer.id,
-                              status: 'withdrawn',
-                            })
-                          }
-                          className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-medium"
-                        >
-                          Withdraw Offer
-                        </button>
-                      </>
-                    )}
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void updateOwnOffer({
+                                taskId: task.id,
+                                offerId: myOffer.id,
+                                amountPkr: offerAmount,
+                                message: offerMsg || myOffer.message,
+                                expectedCompletionTime,
+                                status: 'pending',
+                              })
+                            }
+                            className="px-4 py-2 rounded-xl bg-[#0B5D4B] text-white text-xs font-semibold"
+                          >
+                            Update Offer
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void updateOwnOffer({
+                                taskId: task.id,
+                                offerId: myOffer.id,
+                                status: 'withdrawn',
+                              })
+                            }
+                            className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-medium"
+                          >
+                            Withdraw Offer
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
               <div className="space-y-3">
                 <h3 className="text-sm font-semibold text-slate-900">
@@ -775,34 +878,66 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                       className="p-4 rounded-2xl border border-slate-200 bg-white space-y-3"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => onOpenUserProfile(offer.helperUid)}
-                              className="text-sm font-semibold text-slate-900 hover:text-[#0B5D4B] underline"
-                            >
-                              {offer.helperName}
-                            </button>
-                            {offer.helperVerified && (
-                              <span className="text-xs text-[#0B5D4B] font-medium inline-flex items-center gap-1">
-                                <ShieldCheck className="w-3.5 h-3.5" /> Verified
-                              </span>
-                            )}
-                            <span className="text-xs text-slate-500 tabular-nums">
-                              ★ {(offer.helperRating ?? 5).toFixed(1)}
-                            </span>
-                          </div>
-                          {offer.message && (
-                            <p className="text-xs text-slate-600 mt-1">{offer.message}</p>
+                        <div className="flex items-start gap-3">
+                          {offer.helperPhotoURL ? (
+                            <img
+                              src={offer.helperPhotoURL}
+                              alt={offer.helperName}
+                              referrerPolicy="no-referrer"
+                              className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-full bg-emerald-50 border border-emerald-200 text-[#0B5D4B] flex items-center justify-center font-bold text-xs shrink-0">
+                              {offer.helperName.slice(0, 1).toUpperCase()}
+                            </div>
                           )}
+
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onOpenUserProfile(offer.helperUid)}
+                                className="text-sm font-semibold text-slate-900 hover:text-[#0B5D4B] underline"
+                              >
+                                {offer.helperName}
+                              </button>
+                              {offer.helperVerified && (
+                                <span className="text-xs text-[#0B5D4B] font-medium inline-flex items-center gap-1">
+                                  <ShieldCheck className="w-3.5 h-3.5" /> Verified
+                                </span>
+                              )}
+                              <span className="text-xs text-slate-500 tabular-nums">
+                                ★ {(offer.helperRating ?? 5).toFixed(1)}
+                              </span>
+                            </div>
+                            {offer.message && (
+                              <p className="text-xs text-slate-600 mt-1">{offer.message}</p>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-1">
+                              {offer.expectedCompletionTime && (
+                                <span className="inline-flex items-center gap-1 font-medium text-slate-700">
+                                  <Clock className="w-3 h-3 text-[#0B5D4B]" />
+                                  {offer.expectedCompletionTime}
+                                </span>
+                              )}
+                              <span>Submitted {formatRelativeTime(offer.createdAt)}</span>
+                            </div>
+                          </div>
                         </div>
 
                         <div className="text-right">
                           <div className="text-base font-bold text-slate-900 font-mono-tabular">
                             {formatPkr(offer.counterAmountPkr || offer.amountPkr)}
                           </div>
-                          <div className="text-xs text-slate-500 capitalize">
+                          <div
+                            className={`text-xs font-semibold capitalize ${
+                              offer.status === 'accepted'
+                                ? 'text-emerald-700'
+                                : offer.status === 'rejected'
+                                  ? 'text-red-600'
+                                  : 'text-slate-500'
+                            }`}
+                          >
                             {offer.status}
                             {offer.counterAmountPkr
                               ? ` (Counter from ${formatPkr(offer.amountPkr)})`
@@ -828,6 +963,15 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                               className="px-3.5 py-2 rounded-xl bg-[#0B5D4B] text-white text-xs font-semibold hover:bg-[#094A3B]"
                             >
                               Accept & Lock Helper
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRejectOffer(offer)}
+                              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              Reject
                             </button>
                             <div className="flex items-center gap-1.5">
                               <input
@@ -1041,6 +1185,23 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                             : 'Mark Completed'}
                         </button>
                       </div>
+                    </div>
+                  )}
+
+                {isRequester &&
+                  ['helper_selected', 'confirmed', 'in_progress'].includes(task.status) && (
+                    <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                      <span className="text-xs text-slate-600">
+                        Satisfied with the task progress? Confirm completion to unlock ratings.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleRequesterMarkCompleted()}
+                        className="px-4 py-2 rounded-xl bg-[#0B5D4B] text-white text-xs font-semibold hover:bg-[#094A3B]"
+                      >
+                        Confirm Task Completed
+                      </button>
                     </div>
                   )}
               </div>

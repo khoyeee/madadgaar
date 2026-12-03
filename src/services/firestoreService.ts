@@ -463,18 +463,64 @@ export async function submitTaskOffer(params: {
   helper: UserProfile;
   amountPkr: number;
   message?: string;
+  expectedCompletionTime?: string;
 }): Promise<string> {
+  if (params.task.requesterUid === params.helper.uid) {
+    throw new Error('You cannot send an offer on your own task.');
+  }
+  if (
+    params.task.selectedHelperUid ||
+    !['open', 'offers_received', 'negotiating'].includes(params.task.status)
+  ) {
+    throw new Error('This task is no longer accepting new offers.');
+  }
+  const amount = Math.round(params.amountPkr);
+  if (
+    Number.isNaN(amount) ||
+    amount < BLUEPRINT_LIMITS.MIN_OFFER_PKR ||
+    amount > BLUEPRINT_LIMITS.MAX_AMOUNT_PKR
+  ) {
+    throw new Error(
+      `Offer amount must be between PKR ${BLUEPRINT_LIMITS.MIN_OFFER_PKR} and PKR ${BLUEPRINT_LIMITS.MAX_AMOUNT_PKR.toLocaleString('en-PK')}.`
+    );
+  }
+
+  // Prevent duplicate active offers from the same helper on the same task
+  const existingSnap = await getDocs(
+    query(collection(db, 'tasks', params.task.id, 'offers'), where('taskId', '==', params.task.id))
+  );
+  const hasActiveOffer = existingSnap.docs.some((d) => {
+    const o = d.data() as TaskOffer;
+    return (
+      o.helperUid === params.helper.uid &&
+      (o.status === 'pending' || o.status === 'countered' || o.status === 'accepted')
+    );
+  });
+  if (hasActiveOffer) {
+    throw new Error('You already have an active offer on this task. You can update it from My Offers or Task Details.');
+  }
+
   const offerId = makeId('ofr');
   const path = `tasks/${params.task.id}/offers/${offerId}`;
   const offer: TaskOffer = stripUndefined<TaskOffer>({
     id: offerId,
     taskId: params.task.id,
+    requesterUid: params.task.requesterUid,
+    taskTitle: params.task.title.slice(0, BLUEPRINT_LIMITS.TITLE_MAX),
+    taskCategory: params.task.category,
+    taskPickupArea: params.task.pickupArea.slice(0, 100),
+    taskDropoffArea: params.task.dropoffArea.slice(0, 100),
     helperUid: params.helper.uid,
     helperName: params.helper.displayName.slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX),
+    helperPhotoURL: params.helper.photoURL ? params.helper.photoURL.slice(0, 500) : undefined,
     helperRating: params.helper.ratingAvg ?? 5,
     helperVerified: params.helper.verificationLevel !== 'unverified',
-    amountPkr: Math.max(BLUEPRINT_LIMITS.MIN_OFFER_PKR, Math.round(params.amountPkr)),
-    message: params.message?.trim().slice(0, BLUEPRINT_LIMITS.OFFER_MESSAGE_MAX),
+    amountPkr: amount,
+    message: params.message?.trim() ? params.message.trim().slice(0, BLUEPRINT_LIMITS.OFFER_MESSAGE_MAX) : undefined,
+    expectedCompletionTime: params.expectedCompletionTime?.trim()
+      ? params.expectedCompletionTime.trim().slice(0, 80)
+      : undefined,
+    seenByOwner: false,
     status: 'pending',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -511,6 +557,7 @@ export async function counterOffer(params: {
     await updateDoc(doc(db, 'tasks', params.task.id, 'offers', params.offer.id), {
       counterAmountPkr: Math.max(BLUEPRINT_LIMITS.MIN_OFFER_PKR, Math.round(params.counterAmountPkr)),
       status: 'countered',
+      seenByOwner: true,
       updatedAt: serverTimestamp(),
     });
     if (params.task.status === 'open' || params.task.status === 'offers_received') {
@@ -536,6 +583,7 @@ export async function updateOwnOffer(params: {
   offerId: string;
   amountPkr?: number;
   message?: string;
+  expectedCompletionTime?: string;
   status: 'pending' | 'withdrawn';
 }): Promise<void> {
   const path = `tasks/${params.taskId}/offers/${params.offerId}`;
@@ -544,8 +592,12 @@ export async function updateOwnOffer(params: {
       doc(db, 'tasks', params.taskId, 'offers', params.offerId),
       stripUndefined({
         amountPkr: params.amountPkr,
-        message: params.message?.slice(0, BLUEPRINT_LIMITS.OFFER_MESSAGE_MAX),
+        message: params.message?.trim() ? params.message.trim().slice(0, BLUEPRINT_LIMITS.OFFER_MESSAGE_MAX) : undefined,
+        expectedCompletionTime: params.expectedCompletionTime?.trim()
+          ? params.expectedCompletionTime.trim().slice(0, 80)
+          : undefined,
         status: params.status,
+        seenByOwner: params.status === 'pending' ? false : true,
         updatedAt: serverTimestamp(),
       })
     );
@@ -554,15 +606,75 @@ export async function updateOwnOffer(params: {
   }
 }
 
+export async function rejectTaskOffer(params: {
+  taskTitle: string;
+  offer: TaskOffer;
+  rejectionReason?: string;
+}): Promise<void> {
+  const path = `tasks/${params.offer.taskId}/offers/${params.offer.id}`;
+  try {
+    await updateDoc(
+      doc(db, 'tasks', params.offer.taskId, 'offers', params.offer.id),
+      stripUndefined({
+        status: 'rejected',
+        seenByOwner: true,
+        rejectionReason: params.rejectionReason?.trim()
+          ? params.rejectionReason.trim().slice(0, 200)
+          : undefined,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await createNotification({
+      recipientUid: params.offer.helperUid,
+      title: 'Offer declined',
+      body: `Your offer of PKR ${params.offer.amountPkr.toLocaleString('en-PK')} for "${params.taskTitle}" was declined.`,
+      type: 'offer',
+      taskId: params.offer.taskId,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function markOffersSeenByOwner(offers: TaskOffer[]): Promise<void> {
+  const unseen = offers.filter(
+    (o) => o.seenByOwner === false && (o.status === 'pending' || o.status === 'countered')
+  );
+  if (unseen.length === 0) return;
+  const batch = writeBatch(db);
+  for (const o of unseen.slice(0, 50)) {
+    batch.update(doc(db, 'tasks', o.taskId, 'offers', o.id), {
+      seenByOwner: true,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  try {
+    await batch.commit();
+  } catch (err) {
+    console.warn('Could not mark offers seen:', err);
+  }
+}
+
 export async function acceptOfferAndLockTask(params: {
   task: TaskItem;
   offer: TaskOffer;
-  allOffers: TaskOffer[];
+  allOffers?: TaskOffer[];
 }): Promise<void> {
+  if (params.task.selectedHelperUid) {
+    throw new Error('A helper is already assigned to this task.');
+  }
   const agreed = params.offer.counterAmountPkr || params.offer.amountPkr;
   const fees = calculateFeeBreakdown(agreed);
   const visitOtp = String(Math.floor(1000 + Math.random() * 9000));
   const batch = writeBatch(db);
+
+  // Ensure we fetch all offers on this task so every other pending offer is cleanly rejected
+  const taskOffersSnap = await getDocs(
+    query(collection(db, 'tasks', params.task.id, 'offers'), where('taskId', '==', params.task.id))
+  );
+  const taskOffers = taskOffersSnap.empty
+    ? params.allOffers || [params.offer]
+    : taskOffersSnap.docs.map((d) => d.data() as TaskOffer);
 
   try {
     batch.update(doc(db, 'tasks', params.task.id), {
@@ -576,17 +688,21 @@ export async function acceptOfferAndLockTask(params: {
       updatedAt: serverTimestamp(),
     });
 
-    for (const o of params.allOffers) {
+    const declinedHelpers: string[] = [];
+    for (const o of taskOffers) {
       if (o.id === params.offer.id) {
         batch.update(doc(db, 'tasks', params.task.id, 'offers', o.id), {
           status: 'accepted',
+          seenByOwner: true,
           updatedAt: serverTimestamp(),
         });
       } else if (o.status === 'pending' || o.status === 'countered') {
         batch.update(doc(db, 'tasks', params.task.id, 'offers', o.id), {
           status: 'rejected',
+          seenByOwner: true,
           updatedAt: serverTimestamp(),
         });
+        declinedHelpers.push(o.helperUid);
       }
     }
 
@@ -594,14 +710,83 @@ export async function acceptOfferAndLockTask(params: {
 
     await createNotification({
       recipientUid: params.offer.helperUid,
-      title: 'Your offer was accepted',
+      title: 'Offer accepted — Task Assigned!',
       body: `You were selected for "${params.task.title}" at PKR ${fees.grossAmountPkr.toLocaleString('en-PK')}.`,
       type: 'status',
       taskId: params.task.id,
     });
+
+    for (const helperUid of declinedHelpers) {
+      await createNotification({
+        recipientUid: helperUid,
+        title: 'Task assigned to another helper',
+        body: `"${params.task.title}" has been assigned to another helper.`,
+        type: 'offer',
+        taskId: params.task.id,
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `tasks/${params.task.id}`);
   }
+}
+
+function subscribeOffersAcrossTaskIds(
+  taskIds: string[],
+  filterFn: (offer: TaskOffer) => boolean,
+  onUpdate: (offers: TaskOffer[]) => void
+): () => void {
+  const uniqueTaskIds = Array.from(new Set(taskIds.filter(Boolean)));
+  if (uniqueTaskIds.length === 0) {
+    onUpdate([]);
+    return () => {};
+  }
+
+  const offersByTask = new Map<string, TaskOffer[]>();
+  const emitMerged = () => {
+    const merged: TaskOffer[] = [];
+    for (const list of offersByTask.values()) {
+      merged.push(...list);
+    }
+    merged.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+    onUpdate(merged);
+  };
+
+  const unsubs = uniqueTaskIds.map((taskId) =>
+    onSnapshot(
+      query(collection(db, 'tasks', taskId, 'offers'), where('taskId', '==', taskId)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as TaskOffer).filter(filterFn);
+        offersByTask.set(taskId, list);
+        emitMerged();
+      },
+      (err) => {
+        console.warn(`Offer subscription warning for tasks/${taskId}/offers:`, err);
+      }
+    )
+  );
+
+  return () => {
+    for (const unsub of unsubs) unsub();
+  };
+}
+
+export function subscribeReceivedOffers(
+  requesterTaskIds: string[],
+  onUpdate: (offers: TaskOffer[]) => void
+): () => void {
+  return subscribeOffersAcrossTaskIds(requesterTaskIds, () => true, onUpdate);
+}
+
+export function subscribeMyOffers(
+  helperUid: string,
+  candidateTaskIds: string[],
+  onUpdate: (offers: TaskOffer[]) => void
+): () => void {
+  return subscribeOffersAcrossTaskIds(
+    candidateTaskIds,
+    (offer) => offer.helperUid === helperUid,
+    onUpdate
+  );
 }
 
 // 6. Real-Time Chat Messages

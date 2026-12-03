@@ -214,18 +214,29 @@ service cloud.firestore {
     function isValidOffer(data) {
       return data.keys().hasAll(['id', 'taskId', 'helperUid', 'helperName', 'amountPkr', 'status', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'taskId', 'helperUid', 'helperName', 'helperRating', 'helperVerified',
-          'amountPkr', 'counterAmountPkr', 'message', 'status', 'createdAt', 'updatedAt'
+          'id', 'taskId', 'requesterUid', 'taskTitle', 'taskCategory', 'taskPickupArea', 'taskDropoffArea',
+          'helperUid', 'helperName', 'helperPhotoURL', 'helperRating', 'helperVerified',
+          'amountPkr', 'counterAmountPkr', 'message', 'expectedCompletionTime', 'seenByOwner', 'rejectionReason',
+          'status', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.taskId) &&
+        (!('requesterUid' in data) || isValidId(data.requesterUid)) &&
+        (!('taskTitle' in data) || (data.taskTitle is string && data.taskTitle.size() <= 140)) &&
+        (!('taskCategory' in data) || data.taskCategory in ['citywide', 'university', 'overseas']) &&
+        (!('taskPickupArea' in data) || (data.taskPickupArea is string && data.taskPickupArea.size() <= 100)) &&
+        (!('taskDropoffArea' in data) || (data.taskDropoffArea is string && data.taskDropoffArea.size() <= 100)) &&
         isValidId(data.helperUid) &&
         data.helperName is string && data.helperName.size() >= 2 && data.helperName.size() <= 80 &&
+        (!('helperPhotoURL' in data) || (data.helperPhotoURL is string && data.helperPhotoURL.size() <= 500)) &&
         (!('helperRating' in data) || (data.helperRating is number && data.helperRating >= 0 && data.helperRating <= 5)) &&
         (!('helperVerified' in data) || data.helperVerified is bool) &&
         data.amountPkr is number && data.amountPkr >= 50 && data.amountPkr <= 500000 &&
         (!('counterAmountPkr' in data) || (data.counterAmountPkr is number && data.counterAmountPkr >= 50 && data.counterAmountPkr <= 500000)) &&
         (!('message' in data) || (data.message is string && data.message.size() <= 500)) &&
+        (!('expectedCompletionTime' in data) || (data.expectedCompletionTime is string && data.expectedCompletionTime.size() <= 80)) &&
+        (!('seenByOwner' in data) || data.seenByOwner is bool) &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 200)) &&
         data.status in ['pending', 'countered', 'accepted', 'rejected', 'withdrawn'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -612,12 +623,15 @@ service cloud.firestore {
           incoming().id == offerId &&
           incoming().taskId == taskId &&
           incoming().status == 'pending' &&
+          (!('seenByOwner' in incoming()) || incoming().seenByOwner == false) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/tasks/$(taskId)) && (
             isAdmin() || (
               incoming().helperUid == request.auth.uid &&
               get(/databases/$(database)/documents/tasks/$(taskId)).data.requesterUid != request.auth.uid &&
+              (!('requesterUid' in incoming()) || incoming().requesterUid == get(/databases/$(database)/documents/tasks/$(taskId)).data.requesterUid) &&
+              !('selectedHelperUid' in get(/databases/$(database)/documents/tasks/$(taskId)).data) &&
               get(/databases/$(database)/documents/tasks/$(taskId)).data.status in ['open', 'offers_received', 'negotiating']
             )
           );
@@ -627,13 +641,18 @@ service cloud.firestore {
           incoming().id == existing().id &&
           incoming().taskId == existing().taskId &&
           incoming().helperUid == existing().helperUid &&
+          (!('requesterUid' in existing()) || incoming().requesterUid == existing().requesterUid) &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time && (
             isAdmin() ||
             (existing().helperUid == request.auth.uid &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['amountPkr', 'message', 'status', 'updatedAt'])) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'amountPkr', 'message', 'expectedCompletionTime', 'status', 'seenByOwner', 'updatedAt'
+              ])) ||
             (get(/databases/$(database)/documents/tasks/$(taskId)).data.requesterUid == request.auth.uid &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['counterAmountPkr', 'status', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'counterAmountPkr', 'status', 'seenByOwner', 'rejectionReason', 'updatedAt'
+              ]))
           );
         allow delete: if false;
       }
@@ -801,6 +820,15 @@ service cloud.firestore {
         incoming().actorUid == request.auth.uid &&
         incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // Collection Group Query Support for Two-Sided Offers Hub (Received Offers & My Offers)
+    match /{path=**}/offers/{offerId} {
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        resource.data.requesterUid == request.auth.uid ||
+        resource.data.helperUid == request.auth.uid
+      );
     }
   }
 }

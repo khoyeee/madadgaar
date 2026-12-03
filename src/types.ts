@@ -35,6 +35,7 @@ export type AppScreen =
   | 'category_university'
   | 'category_overseas'
   | 'explore'
+  | 'offers'
   | 'my_tasks'
   | 'messages'
   | 'earnings'
@@ -191,13 +192,22 @@ export interface TaskPrivateDetails {
 export interface TaskOffer {
   id: string;
   taskId: string;
+  requesterUid?: string;
+  taskTitle?: string;
+  taskCategory?: TaskCategory;
+  taskPickupArea?: string;
+  taskDropoffArea?: string;
   helperUid: string;
   helperName: string;
+  helperPhotoURL?: string;
   helperRating?: number;
   helperVerified?: boolean;
   amountPkr: number;
   counterAmountPkr?: number;
   message?: string;
+  expectedCompletionTime?: string;
+  seenByOwner?: boolean;
+  rejectionReason?: string;
   status: 'pending' | 'countered' | 'accepted' | 'rejected' | 'withdrawn';
   createdAt?: unknown;
   updatedAt?: unknown;

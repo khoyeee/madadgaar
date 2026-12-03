@@ -10,6 +10,7 @@ export const TRANSLATIONS: Record<
     postTask: string;
     navHome: string;
     navExplore: string;
+    navOffers: string;
     navMyTasks: string;
     navMessages: string;
     navProfile: string;
@@ -35,6 +36,7 @@ export const TRANSLATIONS: Record<
     postTask: 'Post a Task',
     navHome: 'Home',
     navExplore: 'Explore',
+    navOffers: 'Offers',
     navMyTasks: 'My Tasks',
     navMessages: 'Messages',
     navProfile: 'Profile',
@@ -59,6 +61,7 @@ export const TRANSLATIONS: Record<
     postTask: 'کام پوسٹ کریں',
     navHome: 'ہوم',
     navExplore: 'تلاش',
+    navOffers: 'پیشکشیں',
     navMyTasks: 'میرے کام',
     navMessages: 'پیغامات',
     navProfile: 'پروفائل',
